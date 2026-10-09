@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "pnpm -r build",
+    "test": "pnpm build && pnpm --filter @gitnapp/biji-cli test",
     "dev:cli": "pnpm --filter @gitnapp/biji-cli dev",
     "dev:mcp": "pnpm --filter @gitnapp/biji-cli dev mcp",
     "clean": "pnpm -r exec rm -rf dist tsconfig.tsbuildinfo",

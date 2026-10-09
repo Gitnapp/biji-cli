@@ -23,16 +23,20 @@ auto-refreshes before each call. Most commands accept --json for machine output.
   biji get <prime_id>                 # fetch one note
   biji edit <id>                      # open in $EDITOR
   biji rm <prime_id>                  # delete (goes to recycle bin)
-  biji link <url> -p "<prompt>"       # AI-summarize a URL into a note (streaming)
+  biji link <url>                     # parse URL, print full original text
+  biji link summary <url> -p "<prompt>" # explicit AI summary (streaming)
 
 ## Knowledge base (topics)
   biji kb list                        # list topics with id_alias + counts
   biji kb resources <alias>           # list resources in a topic
   biji kb add <alias> "<text>"        # new note straight into a KB topic
+  biji kb link <alias> <url>           # parse into KB, print full original text
+  biji kb link summary <alias> <url>   # explicit AI summary
   biji kb attach|remove|move ...      # manage note↔topic membership
 
 ## Media + export
-  biji upload <file.mp3|mp4>          # ASR + structured note (audio/video auto-detected)
+  biji upload <file.mp3|mp4>          # upload, print full transcript
+  biji upload summary <file.mp3|mp4>  # explicit AI summary
   biji export <noteId...> -t md --download <dir>   # pdf|docx|md|mp3 (async task)
 
 ## Yoda chat (RAG over your notes)
@@ -52,6 +56,12 @@ Install into an AI client automatically:
 Run directly: biji mcp   (stdio; or without installing: npx -y @gitnapp/biji-cli mcp)
 The MCP server exposes ~81 tools (notes / tags / topics / KB / Yoda chat / AI writing
 / media upload / export / Canvas) plus 6 queue tools sharing the CLI's daemon.
+
+Parsing: --json content defaults to full text (content_kind=fulltext,
+content_source=original). Only summary subcommands return AI summary content.
+--quiet suppresses streaming but still prints content. Missing original text
+fails explicitly; no silent summary fallback. --prompt still steers note creation.
+Queue returns job metadata, export --wait returns a finished export task/URL.
 
 Tip: append --json to most commands for structured output you can parse.`;
 

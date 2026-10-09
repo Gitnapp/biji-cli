@@ -11,6 +11,25 @@ biji search "关键词"
 biji --ai                       # compact usage guide for AI agents
 ```
 
+## Parsing output
+
+```bash
+biji link <url>                              # full original text
+biji link summary <url>                      # AI summary, streaming
+biji upload podcast.mp3                      # full transcript
+biji upload summary podcast.mp3             # AI summary
+biji kb link <topicIdAlias> <url>             # full text, note saved to KB
+biji kb link summary <topicIdAlias> <url>     # AI summary, note saved to KB
+```
+
+All three commands default to original text fetched from the note's `/original` endpoint after the parsing stream finishes. Only the explicit `summary` subcommand returns AI-generated summary content. `--quiet` suppresses streaming but prints the selected content once; `--json` returns metadata and `content`, with `content_kind: "fulltext"` and `content_source: "original"` by default, or `content_kind: "summary"` for the subcommand.
+
+Compatibility: default `content` now means full text, and default link JSON omits `note_data` (which may contain a summary). Scripts that consumed summaries must use `summary`; its JSON keeps the previous fields. Prompts and note creation still work as before. `summary` is now a reserved subcommand name; use `./summary` for a file with that name or the numeric topic ID for a KB alias named `summary`. Missing/empty originals, lookup failures, missing note IDs, or unsupported original response shapes produce `Full text unavailable` on stderr and exit 1 without emitting summary content on stdout. Parsing is not retried automatically.
+
+The public web client handles original `content` as text or JSON-encoded `sentence_list` with per-sentence `text`. The CLI follows these shapes, joins sentences with newlines, and preserves embedded newlines. Empty/malformed transcripts and unknown formats fail explicitly. See the [source evidence and limits](https://github.com/Gitnapp/biji-cli/blob/main/docs/original-response.md); fixtures are synthetic, not authenticated API captures. Queue commands return job metadata, and export `--wait` returns export tasks/URLs; their behavior is unchanged.
+
+From the repository root, `pnpm test` builds all packages and runs isolated mock regressions, without login or network requests.
+
 ## MCP
 
 ```bash

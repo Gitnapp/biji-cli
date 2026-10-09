@@ -12,6 +12,7 @@ import {
   resolveNoteIdsToResourceIds,
 } from "@gitnapp/biji-client";
 import { readStdin } from "../io.js";
+import { selectParseOutput, parseChunkHandler, printParseContent } from "../parse-output.js";
 
 export function registerKbCommand(program: Command): void {
   const kb = program.command("kb").description("Knowledge-base (知识库) topics: list / add / link");
@@ -196,32 +197,40 @@ export function registerKbCommand(program: Command): void {
       for (const id of noteIds) console.log(`  · ${id}`);
     });
 
-  kb.command("link <topicIdAlias> <url>")
-    .description("AI-parse a URL into a note inside a KB topic (streaming)")
-    .option("-q, --quiet", "suppress progress streaming")
-    .option("--json", "output stream summary as JSON")
-    .option("-p, --prompt <text>", "custom AI instruction")
-    .option("--directory <dirId>", "directory id under the topic; defaults to topic root_dir")
-    .action(async (alias: string, url: string, opts: { quiet?: boolean; json?: boolean; prompt?: string; directory?: string }) => {
-      const meta = await resolveKbTopic(alias);
-      const onChunk = opts.quiet || opts.json ? undefined : (t: string) => process.stdout.write(t);
-      const result = await analyzeLink(url, {
-        prompt: opts.prompt,
-        topic_id: meta.topic_id,
-        topic_directory_id: opts.directory ?? meta.topic_directory_id,
-        onChunk,
+  const link = kb.command("link [topicIdAlias] [url]")
+    .description("Parse a URL into a KB topic and print full original text; use 'kb link summary'");
+  const summary = link.command("summary <topicIdAlias> <url>").description("Parse a URL into a KB topic and print AI summary (streaming)");
+  for (const [cmd, mode] of [[link, "fulltext"], [summary, "summary"]] as const) {
+    cmd
+      .option("-q, --quiet", "suppress progress streaming; still print the selected content")
+      .option("--json", "output selected content and metadata as JSON")
+      .option("-p, --prompt <text>", "custom AI instruction")
+      .option("--directory <dirId>", "directory id under the topic; defaults to topic root_dir")
+      .action(async (alias: string | undefined, url: string | undefined, _opts: unknown, command: Command) => {
+        if (!alias) command.error("missing required argument 'topicIdAlias'");
+        if (!url) command.error("missing required argument 'url'");
+        const opts = command.optsWithGlobals<{ quiet?: boolean; json?: boolean; prompt?: string; directory?: string }>();
+        const meta = await resolveKbTopic(alias);
+        const onChunk = parseChunkHandler(mode, opts);
+        const parsed = await analyzeLink(url, {
+          prompt: opts.prompt,
+          topic_id: meta.topic_id,
+          topic_directory_id: opts.directory ?? meta.topic_directory_id,
+          onChunk,
+        });
+        const result = await selectParseOutput(parsed, mode);
+        if (opts.json) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        printParseContent(result.content, !!onChunk);
+        console.log("─".repeat(40));
+        console.log(`topic:      ${meta.name} (${alias})`);
+        console.log(`note_id:    ${result.note_id ?? "—"}`);
+        console.log(`link_title: ${result.link_title ?? "—"}`);
+        if (result.title) console.log(`title:      ${result.title}`);
+        if (result.tags.length) console.log(`tags:       ${result.tags.join(", ")}`);
+        console.log(`length:     ${result.content.length} chars`);
       });
-      if (!opts.quiet && !opts.json) process.stdout.write("\n\n");
-      if (opts.json) {
-        console.log(JSON.stringify(result, null, 2));
-        return;
-      }
-      console.log("─".repeat(40));
-      console.log(`topic:      ${meta.name} (${alias})`);
-      console.log(`note_id:    ${result.note_id ?? "—"}`);
-      console.log(`link_title: ${result.link_title ?? "—"}`);
-      if (result.title) console.log(`title:      ${result.title}`);
-      if (result.tags.length) console.log(`tags:       ${result.tags.join(", ")}`);
-      console.log(`length:     ${result.content.length} chars`);
-    });
+  }
 }

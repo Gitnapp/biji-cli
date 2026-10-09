@@ -1,0 +1,11 @@
+{
+  "link": {
+    "h": { "c": 0 },
+    "c": { "title": "Synthetic article", "content": "Article first paragraph.\n\nArticle second paragraph." }
+  },
+  "audio": {
+    "h": { "c": 0 },
+    "c": { "content": "{\"sentence_list\":[{\"text\":\"First spoken sentence.\",\"start_time\":0},{\"text\":\"Second spoken sentence.\",\"start_time\":1000}]}" }
+  },
+  "missing": { "h": { "c": 0 }, "c": { "content": "" } }
+}

@@ -1,6 +1,6 @@
 {
   "name": "@gitnapp/biji-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "CLI + MCP server for Get笔记 (biji.com) — write / link / search / edit notes from your terminal, or `biji mcp` for AI clients",
   "main": "dist/biji.js",
   "bin": {
@@ -23,6 +23,7 @@
   ],
   "scripts": {
     "build": "tsc --noEmit && esbuild src/cli.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/biji.js --log-level=warning",
+    "test": "tsc -p tsconfig.test.json && node --import tsx --test test/*.test.ts",
     "dev": "tsx src/cli.ts",
     "start": "node dist/biji.js",
     "prepublishOnly": "pnpm run build"

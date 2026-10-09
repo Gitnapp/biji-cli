@@ -45,6 +45,15 @@ pnpm dev:cli           # tsx apps/cli/src/cli.ts
 pnpm dev:mcp           # tsx apps/cli/src/cli.ts mcp
 ```
 
+### 本地验证
+
+```bash
+pnpm install --ignore-scripts --frozen-lockfile
+pnpm test              # 完整构建 + CLI mock 回归测试
+```
+
+回归测试隔离认证存储，禁止真实网络请求；覆盖全文/摘要、文本/quiet/JSON、原文缺失、解析完成等待和导出 `--wait`。不需要登录或付费解析。
+
 ### 单文件二进制
 
 不想装 Node 的话，可以把 `dist/biji.js` 编译成一个可执行文件（基于 `bun build --compile`，bun 作为 devDependency 自动安装）：
@@ -102,10 +111,22 @@ biji recycle restore <prime_id...>           # 还原笔记
 biji recycle delete  <prime_id...> -y        # 永久删除（不可逆）
 biji recycle clear   -y                      # 清空回收站（不可逆）
 
-biji link "https://example.com/article"     # AI 解析链接生成笔记（流式）
+biji link "https://example.com/article"     # 解析链接生成笔记，输出实际原文全文
 biji link --quiet --json <url>
-biji link -p "用一句话概括" --topic <topic_id> <url>   # 自定义 prompt + 落到 KB
+biji link summary <url>                   # 显式返回 AI 摘要（流式）
+biji link summary -p "用一句话概括" --topic <topic_id> <url>   # 自定义 prompt + 落到 KB
 ```
+
+解析输出约定（适用于 `link`、`upload`、`kb link`）：
+
+- 默认文本输出实际原文或完整转写，再打印笔记元数据；等待解析 SSE 完成后，从已有的 `/voicenotes/web/notes/<note_id>/original` 接口读取全文。默认不再把 AI 生成的结构化笔记流写到 stdout。
+- 只有显式调用 `summary` 子命令才输出 AI 摘要。`--quiet` 只关闭流式输出，仍一次性打印所选全文或摘要；`--json` 禁止流式输出。
+- JSON 保留原有笔记/文件元数据字段，`content` 默认改为全文，新增 `content_kind: "fulltext"`、`content_source: "original"`；默认去掉可能含摘要的 `note_data`。摘要 JSON 的 `content_kind` 为 `"summary"`，保留原有结果字段（含链接的 `note_data`）。依赖旧摘要 `content` 的脚本须迁移到 `summary`。
+- `summary` 成为解析入口的保留子命令名；同名本地文件可用 `./summary` 指定，同名 KB 别名可改传 numeric topic id。
+- 没有 `note_id`、全文为空、接口失败或响应格式不支持时，命令退出码为 1，stderr 明确报 `Full text unavailable`，stdout 不输出摘要。不会通过重新解析自动重试，以免重复创建笔记。
+- `--prompt` 仍控制服务端生成笔记的 AI 指令，不能将默认输出切换为摘要。服务端仍会创建结构化笔记；本次改变的是 CLI 返回内容。
+
+全文结构已依据公开网页客户端及公开原文实现核实：链接原文为 `c.content` 文本，录音原文可能是含 `sentence_list` 的 JSON 字符串。CLI 将逐句 `text` 按原序用换行连接，并保留句内换行；未知结构、空句列表或缺失句子文本明确失败，不猜测其他字段。详细依据和限制见 [原文响应契约](docs/original-response.md)；测试 fixture 为合成数据，未读取真实笔记。
 
 ### 知识库（KB / 知识库 sidebar）
 
@@ -119,7 +140,8 @@ biji kb add <topicIdAlias> "笔记内容"  -t "标题"             # 新建笔�
 biji kb add <topicIdAlias> -f path/to/file.md                # 从 markdown 文件
 echo "..." | biji kb add <topicIdAlias>                      # 从 stdin
 
-biji kb link <topicIdAlias> <url> -p "AI 提示词"             # AI 解析链接落到 KB（流式）
+biji kb link <topicIdAlias> <url>                           # 解析链接落到 KB，输出全文
+biji kb link summary <topicIdAlias> <url> -p "AI 提示词"    # 显式输出 AI 摘要
 biji kb attach <topicIdAlias> <noteId...>                    # 把已有笔记加入 KB
 biji kb remove <topicIdAlias> <noteId...>                    # 移出 KB（笔记本身不删）
 biji kb move <fromAlias> <toAlias> <noteId...>               # 在 KB 之间搬运笔记
@@ -130,8 +152,8 @@ biji kb move <fromAlias> <toAlias> <noteId...>               # 在 KB 之间搬�
 biji 的上传走 3 步：拿 OSS 预签名 → PUT 原始字节 → POST 触发 AI（ASR + 结构化笔记）。CLI 一条命令封装：
 
 ```bash
-biji upload podcast.mp3                                      # 默认进 "全部笔记"
-biji upload clip.mp4 --topic <topicIdAlias> -p "重点摘要"   # 进 KB topic
+biji upload podcast.mp3                                      # 输出完整转写，默认进 "全部笔记"
+biji upload summary clip.mp4 --topic <topicIdAlias> -p "重点摘要"  # 显式摘要，进 KB topic
 biji upload audio.m4a --duration 180000                      # 显式传时长（ms），更稳
 biji upload --kind video screen.mkv                          # 强制按视频处理
 ```
@@ -139,6 +161,8 @@ biji upload --kind video screen.mkv                          # 强制按视频�
 文件扩展名自动识别 audio/video。`--duration` 不传时默认 0，biji 服务端会自己探时长（但对短文件可能失败，建议显式传）。
 
 ### 队列任务（后台批处理）
+
+队列只保存任务和笔记元数据（含生成笔记的 `content_length`），不返回正文，也没有解析任务的 `--wait` 命令。本次保持队列提交、查询及重试行为不变。
 
 一次提交大量 URL，本地常驻 worker 异步跑，提交即返回不阻塞。worker 第一次 `queue add` 时自动 fork 后台进程，5 分钟空闲自动退出，SIGTERM 优雅停（先做完手头的）。
 
@@ -407,7 +431,7 @@ awk '/"label":"before-X"/{f=1;next} /"label":"after-X"/{f=0} f' /tmp/biji-captur
 
 ## 关键设计
 
-- **流式 SSE 双形态**：`requestSSE(url, path, body, { onChunk })` 既可阻塞读全文（MCP），也可边收边吐 chunk（CLI），同一份代码两种 host。
+- **流式 SSE 双形态**：`requestSSE(url, path, body, { onChunk })` 既可阻塞聚合 AI 流内容（MCP），也可边收边吐 chunk（CLI 的 summary 子命令），同一份代码两种 host。
 - **Auth storage pluggable**：`AuthStorage` 接口 + `FileAuthStorage` / `MemoryAuthStorage`，未来上 fly.io 多租户写个 `RedisAuthStorage` 注入即可。
 - **CommonJS + Node16 module resolution**：源码用 `import "./xxx.js"` 写法（即使源是 `.ts`），保持与 MCP/Node 双端的兼容。
 
