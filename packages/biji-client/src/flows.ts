@@ -22,7 +22,7 @@ import type { BijiResp, NoteSummary } from "./types.js";
 
 export async function resolveKbTopic(
   aliasOrId: string,
-): Promise<{ topic_id: string; topic_directory_id: string; name: string }> {
+): Promise<{ topic_id: string; topic_directory_id: string; name: string; description: string }> {
   const res = await listKbManagedTopics(1, 50);
   const list = res?.c?.list;
   const t = list?.find((x) => x.id_alias === aliasOrId || String(x.id) === aliasOrId);
@@ -34,6 +34,118 @@ export async function resolveKbTopic(
     topic_id: String(t.id),
     topic_directory_id: String(t.root_dir?.id ?? ""),
     name: t.name,
+    description: t.description ?? "",
+  };
+}
+
+export interface KbDirectoryEntry {
+  id: number | string;
+  name?: string;
+  parent_id?: number | string;
+  [k: string]: unknown;
+}
+
+export interface KbResourceEntry {
+  id?: number | string;
+  directory_id?: number | string;
+  resource_type?: string;
+  add_desc?: string;
+  resource_note_meta_data?: {
+    id?: string;
+    note_id?: string;
+    title?: string;
+    content?: string;
+    [k: string]: unknown;
+  } | null;
+  resource_file_meta_data?: {
+    id?: string;
+    name?: string;
+    [k: string]: unknown;
+  } | null;
+  [k: string]: unknown;
+}
+
+export interface ListAllKbResourcesOptions {
+  /** Also traverse subdirectories returned by each directory listing. */
+  recursive?: boolean;
+  sort?: string;
+  resourceType?: number;
+  /** Safety cap per directory to prevent infinite loops on malformed responses. */
+  maxPages?: number;
+}
+
+export interface ListAllKbResourcesResult {
+  resources: KbResourceEntry[];
+  directories: KbDirectoryEntry[];
+  pages_fetched: number;
+  total: number;
+}
+
+/**
+ * Fetch every page of resources inside a KB topic directory, optionally
+ * walking nested subdirectories recursively.
+ */
+export async function listAllKbTopicResources(
+  topicIdAlias: string,
+  directoryId: number | string,
+  options: ListAllKbResourcesOptions = {},
+): Promise<ListAllKbResourcesResult> {
+  const maxPages = options.maxPages ?? 500;
+  const resources: KbResourceEntry[] = [];
+  const directories: KbDirectoryEntry[] = [];
+  const visitedDirs = new Set<string>();
+  const seenDirIds = new Set<string>();
+  const queue: string[] = [String(directoryId)];
+  let pagesFetched = 0;
+
+  while (queue.length > 0) {
+    const currentDir = queue.shift()!;
+    if (visitedDirs.has(currentDir)) continue;
+    visitedDirs.add(currentDir);
+
+    let page = 1;
+    while (page <= maxPages) {
+      const res = await listKbTopicResources(topicIdAlias, currentDir, {
+        page,
+        sort: options.sort,
+        resourceType: options.resourceType,
+      });
+      pagesFetched += 1;
+      const data = (
+        res as {
+          c?: {
+            resources?: KbResourceEntry[] | null;
+            directories?: KbDirectoryEntry[] | null;
+            has_next?: number | boolean;
+          };
+        }
+      )?.c;
+      const items = Array.isArray(data?.resources) ? data.resources : [];
+      resources.push(...items);
+
+      const subdirs = Array.isArray(data?.directories) ? data.directories : [];
+      for (const dir of subdirs) {
+        const subId = dir?.id !== undefined && dir?.id !== null ? String(dir.id) : "";
+        if (!subId) continue;
+        if (!seenDirIds.has(subId)) {
+          seenDirIds.add(subId);
+          directories.push(dir);
+        }
+        if (options.recursive && !visitedDirs.has(subId)) {
+          queue.push(subId);
+        }
+      }
+
+      if (!data?.has_next || items.length === 0) break;
+      page += 1;
+    }
+  }
+
+  return {
+    resources,
+    directories,
+    pages_fetched: pagesFetched,
+    total: resources.length,
   };
 }
 

@@ -18,12 +18,21 @@ let _state: AuthInfo = {
 };
 let _storage: AuthStorage = new FileAuthStorage();
 let _refreshing: Promise<boolean> | null = null;
+let _loaded = false;
 
 export function setAuthStorage(storage: AuthStorage): void {
   _storage = storage;
+  _loaded = false;
+  _state = {
+    token: "",
+    token_expire_at: 0,
+    refresh_token: "",
+    refresh_token_expire_at: 0,
+  };
 }
 
 export function loadAuth(): boolean {
+  _loaded = true;
   const envToken = process.env.BIJI_TOKEN;
   const envRefresh = process.env.BIJI_REFRESH_TOKEN;
   if (envToken && envRefresh) {
@@ -50,10 +59,12 @@ export function loadAuth(): boolean {
 }
 
 export function setToken(token: string): void {
+  _loaded = true;
   _state = { token, token_expire_at: 0, refresh_token: "", refresh_token_expire_at: 0 };
 }
 
 export function setAuth(auth: AuthInfo): void {
+  _loaded = true;
   _state = { ...auth };
   _storage.save(_state);
 }
@@ -64,6 +75,19 @@ export function getAuth(): AuthInfo {
 
 export function getToken(): string {
   return _state.token;
+}
+
+/** Extract `device_id` from the current JWT payload when present. */
+export function getDeviceId(): string | undefined {
+  if (!_state.token) return undefined;
+  const parts = _state.token.split(".");
+  if (parts.length < 2) return undefined;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8")) as { device_id?: unknown };
+    return typeof payload.device_id === "string" && payload.device_id ? payload.device_id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function isTokenExpiring(): boolean {
@@ -104,6 +128,9 @@ async function doRefreshToken(): Promise<boolean> {
 }
 
 export async function ensureFreshToken(): Promise<void> {
+  if (!_state.token && !_loaded) {
+    loadAuth();
+  }
   if (!isTokenExpiring()) return;
   if (_refreshing) {
     await _refreshing;

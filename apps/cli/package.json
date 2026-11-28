@@ -1,6 +1,6 @@
 {
   "name": "@gitnapp/biji-cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "CLI + MCP server for Get笔记 (biji.com) — write / link / search / edit notes from your terminal, or `biji mcp` for AI clients",
   "main": "dist/biji.js",
   "bin": {

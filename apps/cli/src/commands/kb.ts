@@ -3,19 +3,41 @@ import * as fs from "fs";
 import {
   analyzeLink,
   createMarkdownNote,
+  createTopic,
+  deleteTopic,
+  editTopic,
   importNotesToTopic,
+  listAllKbTopicResources,
   listKbManagedTopics,
   listKbTopicResources,
   moveResourceToTopic,
   removeResourceFromTopic,
   resolveKbTopic,
   resolveNoteIdsToResourceIds,
+  type KbResourceEntry,
 } from "@gitnapp/biji-client";
 import { readStdin } from "../io.js";
 import { selectParseOutput, parseChunkHandler, printParseContent } from "../parse-output.js";
 
+function assertBijiOk(res: { h?: { c?: number; e?: string }; msg?: string } | undefined, action: string): void {
+  const code = res?.h?.c;
+  if (typeof code === "number" && code !== 0) {
+    const reason = res?.h?.e || res?.msg || `code=${code}`;
+    throw new Error(`${action} failed: ${reason}`);
+  }
+}
+
+function printResourceList(resources: KbResourceEntry[]): void {
+  for (const r of resources) {
+    const title = r.resource_note_meta_data?.title || r.resource_file_meta_data?.name || "(untitled)";
+    const id = r.resource_note_meta_data?.note_id || r.resource_note_meta_data?.id || r.resource_file_meta_data?.id || "";
+    const addDesc = r.add_desc ? `  ${r.add_desc}` : "";
+    console.log(`  [${r.resource_type ?? "ITEM"}] ${title}${id ? `  · ${id}` : ""}${addDesc}`);
+  }
+}
+
 export function registerKbCommand(program: Command): void {
-  const kb = program.command("kb").description("Knowledge-base (知识库) topics: list / add / link");
+  const kb = program.command("kb").description("Knowledge-base (知识库) topics: list / create / edit / delete / resources / add / link");
 
   kb.command("list")
     .description("List your KB topics (the ones shown in biji.com 知识库 sidebar)")
@@ -37,27 +59,115 @@ export function registerKbCommand(program: Command): void {
       }
     });
 
+  kb.command("create <name>")
+    .description("Create a new KB topic")
+    .option("-d, --description <text>", "topic description", "")
+    .option("--json", "raw JSON output")
+    .action(async (name: string, opts: { description?: string; json?: boolean }) => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        console.error("Topic name cannot be empty.");
+        process.exit(1);
+      }
+      const res = await createTopic(trimmed, opts.description ?? "");
+      assertBijiOk(res, `create KB topic "${trimmed}"`);
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      const topic = res?.c;
+      console.log(`KB topic created.`);
+      console.log(`  alias: ${topic?.id_alias ?? "—"}`);
+      console.log(`  id:    ${topic?.id ?? "—"}`);
+      console.log(`  name:  ${topic?.name ?? trimmed}`);
+      if (topic?.description) console.log(`  desc:  ${topic.description}`);
+    });
+
+  kb.command("edit <topicIdAlias>")
+    .description("Rename or update description of an existing KB topic")
+    .option("-n, --name <name>", "new topic name")
+    .option("-d, --description <text>", "new topic description")
+    .option("--json", "raw JSON output")
+    .action(async (alias: string, opts: { name?: string; description?: string; json?: boolean }) => {
+      if (opts.name === undefined && opts.description === undefined) {
+        throw new Error("Provide at least one of --name or --description.");
+      }
+      const meta = await resolveKbTopic(alias);
+      const nextName = opts.name !== undefined ? opts.name.trim() : meta.name;
+      if (!nextName) {
+        throw new Error("Topic name cannot be empty.");
+      }
+      const nextDesc = opts.description !== undefined ? opts.description : meta.description;
+      const res = await editTopic(meta.topic_id, nextName, nextDesc);
+      assertBijiOk(res, `edit KB topic "${alias}"`);
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`KB topic updated: ${alias} (id=${meta.topic_id})`);
+      console.log(`  name: ${nextName}`);
+      if (nextDesc) console.log(`  desc: ${nextDesc}`);
+    });
+
+  kb.command("delete <topicIdAlias>")
+    .description("Delete a KB topic (requires -y/--yes)")
+    .option("-y, --yes", "confirm deletion")
+    .option("--json", "raw JSON output")
+    .action(async (alias: string, opts: { yes?: boolean; json?: boolean }) => {
+      if (!opts.yes) {
+        throw new Error(`Refusing to delete KB topic "${alias}" without -y/--yes.`);
+      }
+      const meta = await resolveKbTopic(alias);
+      const res = await deleteTopic(meta.topic_id);
+      assertBijiOk(res, `delete KB topic "${alias}"`);
+      if (opts.json) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`Deleted KB topic「${meta.name}」 (${alias}, id=${meta.topic_id}).`);
+    });
+
   kb.command("resources <topicIdAlias>")
-    .description("List resources inside a KB topic's root directory")
-    .option("--page <n>", "page number", "1")
+    .description("List resources inside a KB topic's directory (use --all to fetch all pages, --recursive to include subdirectories)")
+    .option("--page <n>", "page number (ignored when --all or --recursive is set)", "1")
+    .option("--all", "fetch all pages automatically")
+    .option("-r, --recursive", "recursively fetch all pages across subdirectories (implies --all)")
     .option("--directory <dirId>", "override directory id (defaults to topic root_dir)")
     .option("--json", "raw JSON output")
-    .action(async (alias: string, opts: { page?: string; directory?: string; json?: boolean }) => {
+    .action(async (alias: string, opts: { page?: string; all?: boolean; recursive?: boolean; directory?: string; json?: boolean }) => {
       const meta = await resolveKbTopic(alias);
       const dirId = opts.directory ?? meta.topic_directory_id;
+      if (opts.all || opts.recursive) {
+        const result = await listAllKbTopicResources(alias, dirId, { recursive: Boolean(opts.recursive) });
+        if (opts.json) {
+          console.log(
+            JSON.stringify(
+              {
+                topic: { id: meta.topic_id, id_alias: alias, name: meta.name },
+                directory_id: dirId,
+                recursive: Boolean(opts.recursive),
+                ...result,
+              },
+              null,
+              2,
+            ),
+          );
+          return;
+        }
+        const scope = opts.recursive ? "recursive" : "all pages";
+        console.log(`Topic: ${meta.name} (dir=${dirId}, ${scope}, ${result.pages_fetched} page(s)) · ${result.total} item(s)`);
+        printResourceList(result.resources);
+        return;
+      }
       const res = await listKbTopicResources(alias, dirId, { page: Number(opts.page ?? 1) });
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;
       }
-      const data = res?.c as { resources?: Array<{ resource_type: string; add_desc: string; resource_note_meta_data?: { title?: string; note_id?: string }; resource_file_meta_data?: { name?: string; id?: string } }> } | undefined;
+      const data = res?.c as { resources?: KbResourceEntry[] } | undefined;
       const resources = data?.resources ?? [];
       console.log(`Topic: ${meta.name} (dir=${dirId}) · ${resources.length} item(s)`);
-      for (const r of resources) {
-        const title = r.resource_note_meta_data?.title || r.resource_file_meta_data?.name || "(untitled)";
-        const id = r.resource_note_meta_data?.note_id || r.resource_file_meta_data?.id || "";
-        console.log(`  [${r.resource_type}] ${title}${id ? `  · ${id}` : ""}  ${r.add_desc}`);
-      }
+      printResourceList(resources);
     });
 
   kb.command("add <topicIdAlias> [content]")

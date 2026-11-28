@@ -28,7 +28,10 @@ auto-refreshes before each call. Most commands accept --json for machine output.
 
 ## Knowledge base (topics)
   biji kb list                        # list topics with id_alias + counts
-  biji kb resources <alias>           # list resources in a topic
+  biji kb create "<name>" -d "<desc>" # create a new KB topic
+  biji kb edit <alias> -n "<name>"    # rename or update topic description
+  biji kb delete <alias> -y           # delete a KB topic (requires -y)
+  biji kb resources <alias>           # list resources in a topic (--all / --recursive)
   biji kb add <alias> "<text>"        # new note straight into a KB topic
   biji kb link <alias> <url>           # parse into KB, print full original text
   biji kb link summary <alias> <url>   # explicit AI summary

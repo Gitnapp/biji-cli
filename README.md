@@ -134,7 +134,12 @@ biji.com 的「知识库」对应 SDK 里的 topic 系统 —— 一组带 `root
 
 ```bash
 biji kb list                                                 # 列所有 topic（带 id_alias + 计数）
-biji kb resources <topicIdAlias>                             # 列 topic 内的 resource
+biji kb create "新知识库" -d "简介"                          # 新建知识库
+biji kb edit <topicIdAlias> -n "新名称" -d "新简介"          # 重命名 / 修改简介
+biji kb delete <topicIdAlias> -y                             # 删除知识库（需显式 -y）
+biji kb resources <topicIdAlias>                             # 列 topic 内的 resource（单页）
+biji kb resources <topicIdAlias> --all --json                # 自动翻页拉取全部内容
+biji kb resources <topicIdAlias> --recursive --json          # 递归子目录全量拉取
 
 biji kb add <topicIdAlias> "笔记内容"  -t "标题"             # 新建笔记直接进 KB
 biji kb add <topicIdAlias> -f path/to/file.md                # 从 markdown 文件

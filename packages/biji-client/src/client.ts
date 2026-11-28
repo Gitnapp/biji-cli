@@ -1,4 +1,5 @@
-import { ensureFreshToken, getToken } from "./auth.js";
+import { randomUUID } from "crypto";
+import { ensureFreshToken, getDeviceId, getToken } from "./auth.js";
 
 export const NOTES_API = "https://notes-api.biji.com";
 export const LEGACY_API = "https://get-notes.luojilab.com";
@@ -12,12 +13,20 @@ export interface RequestOptions {
   extraHeaders?: Record<string, string>;
 }
 
-function buildHeaders(extra?: Record<string, string>): Record<string, string> {
+function buildHeaders(baseUrl: string, extra?: Record<string, string>): Record<string, string> {
   const h: Record<string, string> = {
     "Content-Type": "application/json;charset=UTF-8",
     "X-Appid": "3",
-    ...extra,
   };
+  if (baseUrl === OPEN_API) {
+    h["X-Av"] = "1.2.2";
+    h["X-Request-ID"] = randomUUID();
+    h["Xi-Client-Source"] = "web";
+    h["Xi-App-Client-Source"] = "getnote";
+    const deviceId = getDeviceId();
+    if (deviceId) h["x-d"] = deviceId;
+  }
+  if (extra) Object.assign(h, extra);
   const token = getToken();
   if (token) h["Authorization"] = `Bearer ${token}`;
   return h;
@@ -39,7 +48,7 @@ export async function request<T = unknown>(
     const qs = sp.toString();
     if (qs) url += (url.includes("?") ? "&" : "?") + qs;
   }
-  const init: RequestInit = { method, headers: buildHeaders(extraHeaders) };
+  const init: RequestInit = { method, headers: buildHeaders(baseUrl, extraHeaders) };
   if (body !== undefined) init.body = JSON.stringify(body);
   const resp = await fetch(url, init);
   const text = await resp.text();
@@ -87,7 +96,7 @@ export async function requestSSE(
   const url = `${baseUrl}${path}`;
   const resp = await fetch(url, {
     method: "POST",
-    headers: { ...buildHeaders(), Accept: "text/event-stream", Connection: "keep-alive" },
+    headers: { ...buildHeaders(baseUrl), Accept: "text/event-stream", Connection: "keep-alive" },
     body: JSON.stringify(body),
   });
 

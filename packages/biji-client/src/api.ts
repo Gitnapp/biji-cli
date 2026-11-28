@@ -216,22 +216,22 @@ export async function getTopicIntro(idAlias: string) {
   });
 }
 
-export async function createTopic(name: string, description?: string) {
-  return request(OPEN_API, "/v1/web/topic/create", {
+export async function createTopic(name: string, description = "") {
+  return request<BijiResp<KbTopic>>(OPEN_API, "/v1/web/topic/create", {
     method: "POST",
     body: { name, description },
   });
 }
 
-export async function editTopic(id: string, name: string, description?: string) {
-  return request(OPEN_API, "/v1/web/topic/edit", {
+export async function editTopic(id: string, name: string, description = "") {
+  return request<BijiResp<unknown>>(OPEN_API, "/v1/web/topic/edit", {
     method: "POST",
     body: { id, name, description },
   });
 }
 
 export async function deleteTopic(id: string) {
-  return request(OPEN_API, "/v1/web/topic/delete", {
+  return request<BijiResp<unknown>>(OPEN_API, "/v1/web/topic/delete", {
     method: "POST",
     body: { id },
   });

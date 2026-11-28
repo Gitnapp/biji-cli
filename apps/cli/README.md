@@ -8,6 +8,8 @@ Requires Node ≥22.13. The package is a single self-contained file with no depe
 npm i -g @gitnapp/biji-cli
 biji auth login
 biji search "关键词"
+biji kb create "知识库名称" -d "简介"
+biji kb resources <topicIdAlias> --all --json
 biji --ai                       # compact usage guide for AI agents
 ```
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+Added full KB topic management and multi-page/recursive listing to the CLI, and fixed SDK lazy auth loading and `OPEN_API` web request headers:
+
+- **KB topic management commands**:
+  - `biji kb create <name> [-d <description>] [--json]`
+  - `biji kb edit <topicIdAlias> [-n <name>] [-d <description>] [--json]`
+  - `biji kb delete <topicIdAlias> -y [--json]` (requires `-y/--yes` confirmation)
+- **Full KB listing**: `biji kb resources <topicIdAlias>` now supports `--all` (auto-paginate all pages) and `-r, --recursive` (recursively traverse all subdirectories, implies `--all`), powered by `listAllKbTopicResources` in `@gitnapp/biji-client`. Default single-page behavior is unchanged.
+- **SDK auth lazy-loading**: `ensureFreshToken()` now automatically calls `loadAuth()` on first request when no token is loaded in memory, so direct `@gitnapp/biji-client` consumers no longer send unauthenticated requests (which caused biji.com to return HTTP 500 on `/v1/web/topic/create`). `setAuthStorage()` resets loaded state to preserve test isolation.
+- **`OPEN_API` default headers**: Requests to `https://knowledge-api.trytalks.com` now automatically include the web client headers (`X-Av: 1.2.2`, `Xi-Client-Source: web`, `Xi-App-Client-Source: getnote`, `X-Request-ID`, and `x-d` decoded from JWT `device_id` when present).
+- Added isolated mock regression tests covering SDK lazy auth, `OPEN_API` headers, `kb create/edit/delete`, and `kb resources --all/--recursive`.
+
 ## 0.3.0
 
 `biji link`, `biji upload`, and `biji kb link` now return the original full text
