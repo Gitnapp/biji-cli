@@ -46,6 +46,11 @@ function transaction<T>(d: DatabaseSync, fn: () => T): T {
   }
 }
 
+/** Serialize short, synchronous operations shared by local queue processes. */
+export function withQueueLock<T>(fn: () => T): T {
+  return transaction(db(), fn);
+}
+
 export function db(): DatabaseSync {
   if (_db) return _db;
   const { DatabaseSync } = loadDriver();

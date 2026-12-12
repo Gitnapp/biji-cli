@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
 import * as fs from "fs";
 import { logPath, pidPath } from "./paths.js";
-import { getPause } from "./store.js";
+import { getPause, withQueueLock } from "./store.js";
 
 /** Used by the CLI and MCP. Submissions never implicitly resume a paused queue. */
 export function startIfNeeded(requested: boolean) {
@@ -14,12 +14,19 @@ export interface AliveInfo {
   pid?: number;
 }
 
+function readPid(): number | undefined {
+  try {
+    const pid = Number(fs.readFileSync(pidPath(), "utf-8").trim());
+    return Number.isSafeInteger(pid) && pid > 1 ? pid : undefined;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
 export function isWorkerAlive(): AliveInfo {
-  const pf = pidPath();
-  if (!fs.existsSync(pf)) return { alive: false };
-  const raw = fs.readFileSync(pf, "utf-8").trim();
-  const pid = Number(raw);
-  if (!pid) return { alive: false };
+  const pid = readPid();
+  if (pid === undefined) return { alive: false };
   try {
     process.kill(pid, 0);
     return { alive: true, pid };
@@ -48,35 +55,44 @@ export function selfCommand(args: string[]): { command: string; args: string[] }
  * exit.
  */
 export function ensureDaemon(): { pid: number; started: boolean } {
-  const cur = isWorkerAlive();
-  if (cur.alive && cur.pid !== undefined) return { pid: cur.pid, started: false };
-
-  const cmd = selfCommand(["queue", "worker", "--daemon"]);
-  const out = fs.openSync(logPath(), "a");
-  const err = fs.openSync(logPath(), "a");
-  const child = spawn(cmd.command, cmd.args, {
-    detached: true,
-    stdio: ["ignore", out, err],
-    env: process.env,
+  return withQueueLock(() => {
+    const cur = isWorkerAlive();
+    if (cur.alive && cur.pid !== undefined) return { pid: cur.pid, started: false };
+    const cmd = selfCommand(["queue", "worker", "--daemon"]);
+    const log = fs.openSync(logPath(), "a", 0o600);
+    try {
+      const child = spawn(cmd.command, cmd.args, {
+        detached: true,
+        stdio: ["ignore", log, log],
+        env: process.env,
+      });
+      child.unref();
+      if (child.pid === undefined) throw new Error("failed to spawn worker daemon");
+      writePid(child.pid);
+      return { pid: child.pid, started: true };
+    } finally {
+      fs.closeSync(log);
+    }
   });
-  child.unref();
-  if (child.pid === undefined) throw new Error("failed to spawn worker daemon");
-  fs.writeFileSync(pidPath(), String(child.pid));
-  return { pid: child.pid, started: true };
 }
 
 export function writePid(pid: number): void {
-  fs.writeFileSync(pidPath(), String(pid));
+  const target = pidPath();
+  const tmp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, String(pid), { mode: 0o600 });
+  fs.renameSync(tmp, target);
 }
 
-export function clearPid(): void {
-  try { fs.unlinkSync(pidPath()); } catch { /* ignore */ }
+export function clearPid(owner = process.pid): void {
+  if (readPid() === owner) {
+    try { fs.unlinkSync(pidPath()); } catch { /* already removed */ }
+  }
 }
 
 export function stopDaemon(): { stopped: boolean; pid?: number } {
   const cur = isWorkerAlive();
   if (!cur.alive || cur.pid === undefined) {
-    clearPid();
+    if (cur.pid !== undefined) clearPid(cur.pid);
     return { stopped: false };
   }
   process.kill(cur.pid, "SIGTERM");

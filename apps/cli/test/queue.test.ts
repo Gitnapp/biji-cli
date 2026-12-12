@@ -13,6 +13,12 @@ function sandbox(t: TestContext) {
   const cli = resolve(__dirname, "../dist/biji.js");
   writeFileSync(mock, `
     const fs = require("node:fs");
+    // Keep test workers in the foreground. For daemon election, the common
+    // test parent is a live PID and no detached process is actually spawned.
+    require("node:child_process").spawn = () => {
+      fs.appendFileSync("spawned", "1");
+      return { pid: process.ppid, unref() {} };
+    };
     const timeout = globalThis.setTimeout;
     globalThis.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 600000 ? 100 : ms, ...args);
     if (fs.existsSync("later")) Date.now = () => +new Date() + 16 * 60_000;
@@ -59,9 +65,11 @@ function sandbox(t: TestContext) {
     return result.stdout;
   }
   const json = (...args: string[]) => JSON.parse(ok(...args, "--json"));
-  function submit(url: string) {
+  function submit(url: string, autoStart = false) {
     return new Promise<number>((resolve, reject) => {
-      const child = spawn(process.execPath, [cli, "queue", "add", url, "--no-daemon", "--json"], {
+      const args = ["--require", mock, cli, "queue", "add", url, "--json"];
+      if (!autoStart) args.push("--no-daemon");
+      const child = spawn(process.execPath, args, {
         cwd: home, env: { HOME: home, XDG_CONFIG_HOME: home, PATH: process.env.PATH },
       });
       let output = "", error = "";
@@ -192,6 +200,13 @@ test("concurrent submissions and duplicates within a batch produce just one job 
   assert.equal(input.duplicates[1].existing_id, input.ids[0]);
   assert.equal(json("add", url, url, "--force", "--no-daemon").enqueued, 2);
   assert.equal(json("status").counts.pending, 4);
+});
+
+test("simultaneous auto-starts elect one daemon for distinct jobs", async (t) => {
+  const { home, submit, json } = sandbox(t);
+  await Promise.all(Array.from({ length: 6 }, (_, i) => submit(`https://example.test/${i}`, true)));
+  assert.equal(readFileSync(join(home, "spawned"), "utf8"), "1");
+  assert.equal(json("status").counts.pending, 6);
 });
 
 test("relative uploads follow the submitter's directory and dedupe against absolute paths", (t) => {
