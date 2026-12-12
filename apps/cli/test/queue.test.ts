@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -17,9 +17,17 @@ function sandbox(t: TestContext) {
     globalThis.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 600000 ? 100 : ms, ...args);
     if (fs.existsSync("later")) Date.now = () => +new Date() + 16 * 60_000;
     globalThis.fetch = async (url, init) => {
+      fs.appendFileSync("requests", init.method + " " + url + "\\n");
+      if (init.method === "GET" && url.endsWith("/original")) {
+        if (url.endsWith("/456/original")) return Response.json({ c: { content: " " } });
+        if (url.endsWith("/789/original")) return Response.json({ h: { c: 40014 } });
+        return Response.json({ c: { content: JSON.stringify({ sentence_list: [{ text: "first" }, { text: "第二句" }] }) } });
+      }
       const source = JSON.parse(init.body).attachments[0].url;
       if (source.endsWith("/quota")) return Response.json({ code: 4001 });
-      const start = { msg_type: -1, data: { note_id: "123" } };
+      if (source.endsWith("/missing")) return new Response("");
+      const id = source.split("/").pop();
+      const start = { msg_type: -1, data: { note_id: /^\\d+$/.test(id) ? id : "123" } };
       if (source.endsWith("/timeout") || source.endsWith("/crash")) {
         return new Response(new ReadableStream({
           start(controller) {
@@ -95,6 +103,58 @@ test("quota pauses claims across restarts without consuming a retry or creating 
   assert.equal(json("status", "--batch", "A").counts.done, 3);
   assert.equal(json("status", "--batch", "B").counts.done, 1);
   assert.equal(json("status").pause, null);
+});
+
+test("queue export previews offline, recovers a partial note by GET and resumes without overwriting", (t) => {
+  const { home, ok, json } = sandbox(t);
+  const args = ["export", "--batch", "notes", "--out", "originals"];
+  const dir = join(home, "originals");
+  const log = join(home, "requests");
+  json("add", "https://example.test/partial", "--batch", "notes", "--no-daemon");
+  json("add", "https://example.test/456", "--batch", "elsewhere", "--no-daemon");
+  ok("worker", "--drain");
+  writeFileSync(log, "");
+  const plan = json(...args, "--dry-run");
+  assert.equal(plan.counts.planned, 1);
+  assert.equal(existsSync(dir), false);
+  assert.equal(readFileSync(log, "utf8"), "");
+  assert.equal(json(...args).counts.saved, 1);
+  assert.deepEqual(readdirSync(dir), ["123.md"]);
+  const file = join(dir, "123.md");
+  assert.equal(readFileSync(file, "utf8"), "first\n第二句");
+  writeFileSync(file, "user edit");
+  assert.equal(json(...args).counts.existing, 1);
+  assert.equal(readFileSync(file, "utf8"), "user edit");
+  assert.equal(readFileSync(log, "utf8"), "GET https://notes-api.biji.com/voicenotes/web/notes/123/original\n");
+  assert.equal(json("status", "--batch", "notes").counts.failed, 1);
+});
+
+test("queue export reports missing IDs and empty originals without saving empty files or summaries", (t) => {
+  const { home, ok, run } = sandbox(t);
+  ok("add", "https://example.test/missing", "https://example.test/456", "--batch", "incomplete", "--max-attempts", "1", "--no-daemon");
+  ok("worker", "--drain");
+  const result = run("export", "--batch", "incomplete", "--out", "out", "--json");
+  assert.equal(result.status, 1);
+  const { counts } = JSON.parse(result.stdout);
+  assert.equal(counts.missing_id, 1);
+  assert.equal(counts.failed, 1);
+  assert.equal(counts.saved, 0);
+  assert.deepEqual(readdirSync(join(home, "out")), []);
+});
+
+test("queue export stops fetching on rate limits and requires an explicit nonempty batch", (t) => {
+  const { home, ok, run } = sandbox(t);
+  ok("add", "https://example.test/789", "https://example.test/999", "--batch", "limited", "--no-daemon");
+  ok("worker", "--drain");
+  assert.notEqual(run("export", "--out", "out").status, 0);
+  assert.notEqual(run("export", "--batch", "", "--out", "out").status, 0);
+  const result = run("export", "--batch", "limited", "--out", "out", "--json");
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.counts.failed, 1);
+  assert.equal(report.counts.deferred, 1);
+  assert.match(report.items[0].error, /40014/);
+  assert.deepEqual(readdirSync(join(home, "out")), []);
 });
 
 test("a timed-out stream is aborted and its assigned ID survives without another POST", (t) => {

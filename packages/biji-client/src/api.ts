@@ -568,8 +568,8 @@ export async function getRelatedNotes(noteId: string) {
   return request(NOTES_API, `/voicenotes/web/notes/${noteId}/relation`);
 }
 
-export async function getNoteOriginal(noteId: string) {
-  return request(NOTES_API, `/voicenotes/web/notes/${noteId}/original`);
+export async function getNoteOriginal(noteId: string, signal?: AbortSignal) {
+  return request(NOTES_API, `/voicenotes/web/notes/${noteId}/original`, { signal });
 }
 
 export async function createNoteStream(params: Record<string, unknown>, options?: SseOptions): Promise<SseResult> {

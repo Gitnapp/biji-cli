@@ -39,10 +39,10 @@ export function originalText(value: unknown, depth = 0): string | undefined {
 }
 
 /** A read-only lookup. Retrying this call never starts another analysis. */
-export async function readOriginal(noteId: string) {
+export async function readOriginal(noteId: string, signal?: AbortSignal) {
   if (!noteIdOf(noteId)) throw new Error("Invalid note_id");
   try {
-    const response = await getNoteOriginal(noteId);
+    const response = await getNoteOriginal(noteId, signal);
     checkApiResponse(response);
     const envelope = response as { message?: string; h?: { c?: number } } | null;
     const content = envelope?.message || Number(envelope?.h?.c ?? 0) !== 0 ? undefined : originalText(response);

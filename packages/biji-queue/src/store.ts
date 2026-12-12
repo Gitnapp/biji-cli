@@ -326,6 +326,7 @@ export interface ListFilter {
   status?: JobStatus;
   limit?: number;
   batch_id?: string;
+  oldest_first?: boolean;
 }
 
 export function listJobs(filter: ListFilter = {}): Job[] {
@@ -333,7 +334,7 @@ export function listJobs(filter: ListFilter = {}): Job[] {
   const args: Array<string | number> = [];
   if (filter.status) { sql += " AND status = ?"; args.push(filter.status); }
   if (filter.batch_id) { sql += " AND batch_id = ?"; args.push(filter.batch_id); }
-  sql += " ORDER BY created_at DESC LIMIT ?";
+  sql += filter.oldest_first ? " ORDER BY created_at, rowid LIMIT ?" : " ORDER BY created_at DESC, rowid DESC LIMIT ?";
   args.push(filter.limit ?? 50);
   const rows = db().prepare(sql).all(...args) as Array<Record<string, unknown>>;
   return rows.map(rowToJob);

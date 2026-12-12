@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import * as fs from "fs";
+import { registerQueueExport } from "./queue-export.js";
 import {
   enqueueBatch,
   type BatchOptions,
@@ -55,6 +56,7 @@ export function registerQueueCommand(program: Command): void {
   const q = program
     .command("queue")
     .description("Background job queue — submit URLs, worker runs in background");
+  registerQueueExport(q);
 
   const add = q.command("add [urls...]")
     .description("Enqueue URLs as link jobs (worker auto-starts unless paused)")

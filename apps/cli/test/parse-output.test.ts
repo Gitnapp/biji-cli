@@ -209,7 +209,7 @@ test("get --original resolves a slug and preserves exact content-only output", a
   const original = t.mock.method(api, "getNoteOriginal", async () => ({ c: { content: FULL } }));
   await program(registerGetCommand).parseAsync(["get", "some-slug", "--original", "--content-only"], { from: "user" });
   assert.deepEqual(note.mock.calls[0].arguments, ["some-slug"]);
-  assert.deepEqual(original.mock.calls[0].arguments, ["123"]);
+  assert.equal(original.mock.calls[0].arguments[0], "123");
   assert.equal(output(), FULL);
 });
 
