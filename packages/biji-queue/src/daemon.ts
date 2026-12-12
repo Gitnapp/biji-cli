@@ -1,6 +1,13 @@
 import { spawn } from "child_process";
 import * as fs from "fs";
 import { logPath, pidPath } from "./paths.js";
+import { getPause } from "./store.js";
+
+/** Used by the CLI and MCP. Submissions never implicitly resume a paused queue. */
+export function startIfNeeded(requested: boolean) {
+  const pause = getPause();
+  return { pause, daemon: requested && !pause ? ensureDaemon() : null };
+}
 
 export interface AliveInfo {
   alive: boolean;

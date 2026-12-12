@@ -1,4 +1,5 @@
-import { claimNext, counts, failJob, finishJob, resetStuckRunning } from "./store.js";
+import { BijiApiError } from "@gitnapp/biji-client";
+import { claimNext, counts, failJob, finishJob, pauseForQuota, resetStuckRunning } from "./store.js";
 import { runLinkJob, runUploadJob } from "./runners.js";
 import type { Job, JobResult, LinkPayload, UploadPayload } from "./types.js";
 
@@ -42,7 +43,21 @@ async function processOne(job: Job): Promise<void> {
     log(`${label} OK note_id=${result.note_id ?? "—"} title="${(result.title ?? "—").slice(0, 60)}"`);
   } catch (e) {
     const msg = (e as Error).message || String(e);
-    const isRateLimit = /40014|rate.?limit|too many request/i.test(msg);
+    if (e instanceof BijiApiError) {
+      if (e.code === 4001) {
+        pauseForQuota(job.id, msg, e.noteId);
+        log(`${label} PAUSED: usage limit (4001). Run biji queue resume once quota is available.`);
+        return;
+      }
+      if (e.noteId) {
+        failJob(job.id, msg, false, e.noteId);
+        log(`${label} FAIL: note_id=${e.noteId} already assigned; skipping automatic retry`);
+        return;
+      }
+    }
+    const isRateLimit = e instanceof BijiApiError
+      ? e.code === 40014 || e.code === 429
+      : /\b40014\b|rate.?limit|too many request/i.test(msg);
     if (isRateLimit && job.attempt < job.max_attempts) {
       const wait = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (job.attempt - 1));
       log(`${label} RATE_LIMIT — sleeping ${wait}ms before requeue`);
@@ -58,37 +73,46 @@ async function processOne(job: Job): Promise<void> {
   }
 }
 
-let active = 0;
-let lastWorkAt = Date.now();
-let shutdown = false;
-
-async function loop(): Promise<void> {
-  while (!shutdown) {
-    while (active < CONCURRENCY) {
+async function loop(signal: AbortSignal, drain: boolean): Promise<void> {
+  const active = new Set<Promise<void>>();
+  let lastWorkAt = Date.now();
+  while (!signal.aborted) {
+    while (active.size < CONCURRENCY) {
       const job = claimNext();
       if (!job) break;
-      lastWorkAt = Date.now();
-      active++;
-      processOne(job).finally(() => {
-        active--;
+      const task = processOne(job).finally(() => {
+        active.delete(task);
         lastWorkAt = Date.now();
       });
+      active.add(task);
     }
-    if (active === 0 && Date.now() - lastWorkAt > IDLE_EXIT_MS) {
+    if (drain && !active.size) return;
+    if (drain || active.size === CONCURRENCY) {
+      await Promise.race(active);
+      continue;
+    }
+    if (!active.size && Date.now() - lastWorkAt > IDLE_EXIT_MS) {
       log(`idle ${Math.round(IDLE_EXIT_MS / 1000)}s — exiting`);
       return;
     }
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
   }
-  while (active > 0) await new Promise((r) => setTimeout(r, 200));
+  await Promise.all(active);
 }
 
-export async function runWorker(): Promise<void> {
-  process.on("SIGTERM", () => { log("SIGTERM received — finishing in-flight then exit"); shutdown = true; });
-  process.on("SIGINT", () => { log("SIGINT received — finishing in-flight then exit"); shutdown = true; });
+export async function runWorker(opts: { drain?: boolean } = {}): Promise<void> {
+  const controller = new AbortController();
+  const stop = () => { log("stopping after in-flight jobs"); controller.abort(); };
   const reset = resetStuckRunning(STUCK_THRESHOLD_MS);
   if (reset) log(`reset ${reset} stuck running job(s) (started_at > ${Math.round(STUCK_THRESHOLD_MS / 60000)}m ago) to pending`);
   log(`worker started concurrency=${CONCURRENCY} pid=${process.pid} job_timeout=${Math.round(JOB_TIMEOUT_MS / 60000)}m backoff_max=${Math.round(BACKOFF_MAX_MS / 60000)}m queue=${JSON.stringify(counts())}`);
-  await loop();
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  try {
+    await loop(controller.signal, !!opts.drain);
+  } finally {
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+  }
   log("worker exit");
 }

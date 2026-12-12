@@ -7,13 +7,16 @@ import {
   clearDone,
   clearPid,
   counts,
-  ensureDaemon,
+  getPause,
   getJob,
   isWorkerAlive,
   listJobs,
   logPath,
+  pauseQueue,
   requeueFailed,
+  resumeQueue,
   runWorker,
+  startIfNeeded,
   stopDaemon,
   writePid,
   type JobStatus,
@@ -94,9 +97,9 @@ export function registerQueueCommand(program: Command): void {
         if (r.id) ids.push(r.id);
         else if (r.deduped) duplicates.push({ url, existing_id: r.deduped.id, status: r.deduped.status });
       }
-      const daemon = (opts.daemon === false || ids.length === 0) ? null : ensureDaemon();
+      const { daemon, pause } = startIfNeeded(opts.daemon !== false && ids.length > 0);
       if (opts.json) {
-        console.log(JSON.stringify({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, daemon }, null, 2));
+        console.log(JSON.stringify({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, daemon, pause }, null, 2));
         return;
       }
       const skipNote = duplicates.length
@@ -111,6 +114,8 @@ export function registerQueueCommand(program: Command): void {
       }
       if (daemon) {
         console.log(`Worker ${daemon.started ? "started" : "running"} (pid=${daemon.pid}, log=${logPath()})`);
+      } else if (pause) {
+        console.log(`Queue paused (${pause.reason}). Run biji queue resume when ready.`);
       } else if (opts.daemon === false) {
         console.log("Worker not started (--no-daemon). Run: biji queue worker  — or — biji queue add <url> (auto-starts)");
       }
@@ -166,9 +171,9 @@ export function registerQueueCommand(program: Command): void {
         if (r.id) ids.push(r.id);
         else if (r.deduped) duplicates.push({ file, existing_id: r.deduped.id, status: r.deduped.status });
       }
-      const daemon = (opts.daemon === false || ids.length === 0) ? null : ensureDaemon();
+      const { daemon, pause } = startIfNeeded(opts.daemon !== false && ids.length > 0);
       if (opts.json) {
-        console.log(JSON.stringify({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, daemon }, null, 2));
+        console.log(JSON.stringify({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, daemon, pause }, null, 2));
         return;
       }
       const skipNote = duplicates.length
@@ -183,19 +188,44 @@ export function registerQueueCommand(program: Command): void {
       }
       if (daemon) {
         console.log(`Worker ${daemon.started ? "started" : "running"} (pid=${daemon.pid}, log=${logPath()})`);
+      } else if (pause) {
+        console.log(`Queue paused (${pause.reason}). Run biji queue resume when ready.`);
       }
+    });
+
+  q.command("pause")
+    .description("Pause the whole queue, allowing in-flight jobs to finish")
+    .option("--json", "JSON output")
+    .action((opts: { json?: boolean }) => {
+      pauseQueue();
+      console.log(opts.json ? JSON.stringify({ pause: getPause() }) : "Queue paused. Run biji queue resume when ready.");
+    });
+
+  q.command("resume")
+    .description("Resume the whole queue and start a worker if jobs are pending")
+    .option("--no-daemon", "resume without auto-starting the worker")
+    .option("--json", "JSON output")
+    .action((opts: { daemon?: boolean; json?: boolean }) => {
+      resumeQueue();
+      const pending = counts().pending;
+      const state = startIfNeeded(opts.daemon !== false && pending > 0);
+      console.log(opts.json ? JSON.stringify({ pending, ...state }) : `Queue resumed. ${pending} job(s) pending.`);
     });
 
   q.command("status")
     .description("Show worker liveness and queue summary")
+    .option("--batch <name>", "limit counts to one batch (pause and worker are global)")
     .option("--json", "JSON output")
-    .action((opts: { json?: boolean }) => {
+    .action((opts: { batch?: string; json?: boolean }) => {
       const alive = isWorkerAlive();
-      const c = counts();
+      const c = counts(opts.batch);
+      const pause = getPause();
       if (opts.json) {
-        console.log(JSON.stringify({ worker: alive, counts: c, log: logPath() }, null, 2));
+        console.log(JSON.stringify({ worker: alive, counts: c, batch: opts.batch, pause, log: logPath() }, null, 2));
         return;
       }
+      if (pause) console.log(`Queue paused (${pause.reason}). Run biji queue resume when ready.`);
+      if (opts.batch) console.log(`Batch:  ${opts.batch}`);
       console.log(`Worker: ${alive.alive ? `running (pid=${alive.pid})` : "not running"}`);
       console.log(`Queue:  pending=${c.pending} running=${c.running} done=${c.done} failed=${c.failed} canceled=${c.canceled}  (total=${c.total})`);
       console.log(`Log:    ${logPath()}`);
@@ -232,19 +262,21 @@ export function registerQueueCommand(program: Command): void {
     });
 
   q.command("retry [ids...]")
-    .description("Re-queue jobs. With --all-failed, re-queues every failed job.")
-    .option("--all-failed", "re-queue every failed job (ignores [ids...])")
-    .action((ids: string[], opts: { allFailed?: boolean }) => {
-      if (!ids?.length && !opts.allFailed) {
-        console.error("Pass job ids or --all-failed.");
-        process.exit(1);
+    .description("Retry specific jobs (may create new notes) or failures without a note ID")
+    .option("--all-failed", "retry failures without an assigned note ID")
+    .option("--batch <name>", "limit --all-failed to one batch")
+    .option("--no-daemon", "don't auto-start worker")
+    .option("--json", "JSON output")
+    .action((ids: string[], opts: { allFailed?: boolean; batch?: string; daemon?: boolean; json?: boolean }) => {
+      if (!!ids.length === !!opts.allFailed || (opts.batch !== undefined && !opts.allFailed)) {
+        throw new Error("Pass job ids or --all-failed [--batch <name>].");
       }
-      const n = requeueFailed(opts.allFailed ? [] : ids);
+      const n = requeueFailed(ids, opts.batch);
+      const { daemon, pause } = startIfNeeded(opts.daemon !== false && n > 0);
+      if (opts.json) return void console.log(JSON.stringify({ requeued: n, daemon, pause }));
       console.log(`Re-queued ${n} job(s).`);
-      if (n > 0) {
-        const d = ensureDaemon();
-        console.log(`Worker ${d.started ? "started" : "running"} (pid=${d.pid})`);
-      }
+      if (pause) console.log(`Queue paused (${pause.reason}). Run biji queue resume when ready.`);
+      if (daemon) console.log(`Worker ${daemon.started ? "started" : "running"} (pid=${daemon.pid})`);
     });
 
   q.command("cancel <ids...>")
@@ -303,7 +335,9 @@ export function registerQueueCommand(program: Command): void {
   q.command("worker")
     .description("Run the worker in the foreground (debug). With --daemon, marks itself as the background worker.")
     .option("--daemon", "mark this process as the queue daemon (writes PID, clears on exit)")
-    .action(async (opts: { daemon?: boolean }) => {
+    .option("--drain", "exit once in-flight jobs finish and no more jobs can be claimed")
+    .action(async (opts: { daemon?: boolean; drain?: boolean }) => {
+      if (opts.daemon && opts.drain) throw new Error("Use --drain only in the foreground.");
       if (opts.daemon) {
         writePid(process.pid);
         const cleanup = (): void => clearPid();
@@ -311,7 +345,7 @@ export function registerQueueCommand(program: Command): void {
         process.on("SIGTERM", cleanup);
         process.on("SIGINT", cleanup);
       }
-      await runWorker();
+      await runWorker({ drain: opts.drain });
     });
 
   q.command("stop")

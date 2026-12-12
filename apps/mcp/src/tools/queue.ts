@@ -37,14 +37,13 @@ export function register(server: McpServer): void {
         if (r.id) ids.push(r.id);
         else if (r.deduped) duplicates.push({ url, existing_id: r.deduped.id, status: r.deduped.status });
       }
-      const daemon = ids.length > 0 ? queue.ensureDaemon() : null;
       return json({
         enqueued: ids.length,
         ids,
         skipped: duplicates.length,
         duplicates,
-        daemon,
-        tip: "Track with queue_status, queue_list, or queue_show. Worker runs in the background and exits 5min after the queue drains.",
+        ...queue.startIfNeeded(ids.length > 0),
+        tip: "Track with queue_status, queue_list, or queue_show. Paused queues require queue_resume.",
       });
     },
   );
@@ -76,19 +75,34 @@ export function register(server: McpServer): void {
         if (r.id) ids.push(r.id);
         else if (r.deduped) duplicates.push({ file, existing_id: r.deduped.id, status: r.deduped.status });
       }
-      const daemon = ids.length > 0 ? queue.ensureDaemon() : null;
-      return json({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, daemon });
+      return json({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, ...queue.startIfNeeded(ids.length > 0) });
     },
   );
 
   server.tool(
     "queue_status",
-    "Show queue overview: worker liveness, count per status, log path.",
-    {},
-    async () => {
+    "Show global worker and pause state, counts (optionally per batch), and log path.",
+    { batch: z.string().min(1).optional() },
+    async ({ batch }) => {
       const alive = queue.isWorkerAlive();
-      const c = queue.counts();
-      return json({ worker: alive, counts: c, log_path: queue.logPath() });
+      const c = queue.counts(batch);
+      return json({ worker: alive, counts: c, batch, pause: queue.getPause(), log_path: queue.logPath() });
+    },
+  );
+
+  server.tool("queue_pause", "Pause all batches after in-flight jobs finish.", {}, async () => {
+    queue.pauseQueue();
+    return json({ pause: queue.getPause() });
+  });
+
+  server.tool(
+    "queue_resume",
+    "Resume all batches. This may submit pending jobs for analysis, so confirm quota is available first.",
+    { start_worker: z.boolean().optional().describe("Start a worker if needed. Default true.") },
+    async ({ start_worker }) => {
+      queue.resumeQueue();
+      const pending = queue.counts().pending;
+      return json({ pending, ...queue.startIfNeeded(start_worker !== false && pending > 0) });
     },
   );
 
@@ -120,18 +134,18 @@ export function register(server: McpServer): void {
 
   server.tool(
     "queue_retry",
-    "Re-queue failed jobs. Pass `ids` to retry specific jobs, or `all_failed=true` to retry every failed job.",
+    "Retry explicit job IDs (may create new notes), or retry failures without a note ID.",
     {
-      ids: z.array(z.string()).optional().describe("Job ids to retry. Ignored when all_failed=true."),
-      all_failed: z.boolean().optional().describe("Retry every job currently in 'failed' status."),
+      ids: z.array(z.string()).optional().describe("Job ids to retry."),
+      all_failed: z.boolean().optional().describe("Retry failures without an assigned note ID."),
+      batch: z.string().min(1).optional().describe("Limit all_failed to one batch."),
     },
-    async ({ ids, all_failed }) => {
-      if (!ids?.length && !all_failed) {
-        return { content: [{ type: "text", text: "Provide either `ids` or `all_failed=true`." }] };
+    async ({ ids, all_failed, batch }) => {
+      if (!!ids?.length === !!all_failed || (batch !== undefined && !all_failed)) {
+        return { isError: true, content: [{ type: "text", text: "Provide ids or all_failed=true with an optional batch." }] };
       }
-      const n = queue.requeueFailed(all_failed ? [] : (ids ?? []));
-      const daemon = n > 0 ? queue.ensureDaemon() : null;
-      return json({ requeued: n, daemon });
+      const n = queue.requeueFailed(ids ?? [], batch);
+      return json({ requeued: n, ...queue.startIfNeeded(n > 0) });
     },
   );
 

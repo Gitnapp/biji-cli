@@ -68,6 +68,11 @@ export function db(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_status_created ON jobs(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_batch ON jobs(batch_id);
+    CREATE TABLE IF NOT EXISTS queue_pause (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      reason TEXT NOT NULL,
+      paused_at INTEGER NOT NULL
+    );
   `);
   migrate(_db);
   return _db;
@@ -179,15 +184,31 @@ export function addJob(input: AddJobInput, opts: AddJobOptions = {}): AddJobResu
   return { id };
 }
 
-/**
- * Atomically claim the next pending job. SELECT + UPDATE happens in a single
- * SQLite transaction so concurrent workers cannot race on the same row.
- */
+export interface QueuePause {
+  reason: "manual" | "quota";
+  paused_at: number;
+}
+
+export function getPause(): QueuePause | null {
+  const row = db().prepare("SELECT reason, paused_at FROM queue_pause WHERE id=1").get();
+  return row ? { reason: row.reason as QueuePause["reason"], paused_at: row.paused_at as number } : null;
+}
+
+export function pauseQueue(reason: QueuePause["reason"] = "manual"): void {
+  db().prepare("INSERT OR IGNORE INTO queue_pause (id, reason, paused_at) VALUES (1, ?, ?)").run(reason, Date.now());
+}
+
+export function resumeQueue(): void {
+  db().exec("DELETE FROM queue_pause WHERE id=1");
+}
+
+/** Check the global pause and claim the next job in the same write transaction. */
 export function claimNext(): Job | null {
   const d = db();
   return transaction(d, (): Job | null => {
+    if (getPause()) return null;
     const row = d.prepare(
-      "SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1",
+      "SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at, rowid LIMIT 1",
     ).get() as { id?: string } | undefined;
     if (!row?.id) return null;
     d.prepare(
@@ -204,16 +225,28 @@ export function finishJob(id: string, result: JobResult): void {
   ).run(JSON.stringify(result), Date.now(), id);
 }
 
-export function failJob(id: string, error: string, retry: boolean): void {
+export function failJob(id: string, error: string, retry: boolean, noteId?: string): void {
   if (retry) {
     db().prepare(
       "UPDATE jobs SET status='pending', error=?, started_at=NULL WHERE id=?",
     ).run(error, id);
   } else {
     db().prepare(
-      "UPDATE jobs SET status='failed', error=?, finished_at=? WHERE id=?",
-    ).run(error, Date.now(), id);
+      "UPDATE jobs SET status='failed', error=?, result=?, finished_at=? WHERE id=?",
+    ).run(error, noteId ? JSON.stringify({ note_id: noteId }) : null, Date.now(), id);
   }
+}
+
+/** Stop future claims atomically with returning an unaccepted request to pending. */
+export function pauseForQuota(id: string, error: string, noteId?: string): void {
+  const d = db();
+  transaction(d, () => {
+    pauseQueue("quota");
+    if (noteId) return failJob(id, error, false, noteId);
+    d.prepare(
+      "UPDATE jobs SET status='pending', attempt=attempt-1, started_at=NULL, error=? WHERE id=? AND status='running'",
+    ).run(error, id);
+  });
 }
 
 /**
@@ -239,8 +272,9 @@ export interface CountsByStatus {
   total: number;
 }
 
-export function counts(): CountsByStatus {
-  const rows = db().prepare("SELECT status, COUNT(*) as n FROM jobs GROUP BY status").all() as Array<{ status: string; n: number }>;
+export function counts(batch?: string): CountsByStatus {
+  const sql = "SELECT status, COUNT(*) as n FROM jobs" + (batch ? " WHERE batch_id=?" : "") + " GROUP BY status";
+  const rows = db().prepare(sql).all(...(batch ? [batch] : [])) as Array<{ status: string; n: number }>;
   const out: CountsByStatus = { pending: 0, running: 0, done: 0, failed: 0, canceled: 0, total: 0 };
   for (const r of rows) {
     if (r.status === "pending" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "canceled") {
@@ -273,14 +307,16 @@ export function getJob(id: string): Job | null {
   return row ? rowToJob(row) : null;
 }
 
-export function requeueFailed(ids: string[]): number {
+export function requeueFailed(ids: string[], batch?: string): number {
   if (!ids.length) {
+    // A partial result already has a remote note. Only retry it by explicit ID.
     return db().prepare(
-      "UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL WHERE status='failed'",
-    ).run().changes as number;
+      "UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL " +
+      "WHERE status='failed' AND result IS NULL" + (batch !== undefined ? " AND batch_id=?" : ""),
+    ).run(...(batch !== undefined ? [batch] : [])).changes as number;
   }
   const stmt = db().prepare(
-    "UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL WHERE id=? AND status IN ('failed','canceled','done')",
+    "UPDATE jobs SET status='pending', attempt=0, result=NULL, error=NULL, finished_at=NULL, started_at=NULL WHERE id=? AND status IN ('failed','canceled','done')",
   );
   let n = 0;
   for (const id of ids) n += stmt.run(id).changes as number;
