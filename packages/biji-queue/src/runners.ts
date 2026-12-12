@@ -1,4 +1,4 @@
-import { analyzeLink, resolveKbTopic, uploadLocalMedia } from "@gitnapp/biji-client";
+import { analyzeLink, BijiApiError, noteIdOf, resolveKbTopic, uploadLocalMedia } from "@gitnapp/biji-client";
 import type { JobResult, LinkPayload, UploadPayload } from "./types.js";
 
 /**
@@ -18,6 +18,13 @@ async function cachedKbTopic(alias?: string): Promise<{ topic_id?: string; topic
   return resolved;
 }
 
+function completedParse(result: { note_id?: string; content: string }) {
+  const id = noteIdOf(result.note_id);
+  if (!id) throw new BijiApiError("Parse returned no note_id");
+  if (!result.content?.trim()) throw new BijiApiError("Parse returned empty content", undefined, id);
+  return { note_id: id, content_length: result.content.length };
+}
+
 export async function runLinkJob(payload: LinkPayload): Promise<JobResult> {
   const meta = await cachedKbTopic(payload.topic_alias);
   const result = await analyzeLink(payload.url, {
@@ -26,10 +33,9 @@ export async function runLinkJob(payload: LinkPayload): Promise<JobResult> {
     topic_directory_id: meta.topic_directory_id,
   });
   return {
-    note_id: result.note_id,
+    ...completedParse(result),
     title: result.title,
     link_title: result.link_title,
-    content_length: result.content.length,
   };
 }
 
@@ -43,9 +49,8 @@ export async function runUploadJob(payload: UploadPayload): Promise<JobResult> {
     topic_directory_id: meta.topic_directory_id,
   });
   return {
-    note_id: result.note_id,
+    ...completedParse(result),
     title: result.title,
-    content_length: result.content.length,
     oss_url: result.oss_url,
     file_id: result.file_id,
   };

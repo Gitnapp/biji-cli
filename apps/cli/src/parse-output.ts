@@ -1,4 +1,4 @@
-import { getNoteOriginal } from "@gitnapp/biji-client";
+import { BijiApiError, getNoteOriginal, noteIdOf } from "@gitnapp/biji-client";
 
 export type ParseOutputMode = "fulltext" | "summary";
 
@@ -43,8 +43,11 @@ export async function selectParseOutput<T extends { note_id?: string; content: s
   result: T,
   mode: ParseOutputMode,
 ): Promise<Omit<T, "note_data"> & { content_kind: ParseOutputMode; content_source?: string }> {
-  if (mode === "summary") return { ...result, content_kind: mode };
-  const noteId = result.note_id;
+  const noteId = noteIdOf(result.note_id);
+  if (mode === "summary") {
+    if (!result.content?.trim()) throw new BijiApiError("Parse returned an empty summary", undefined, noteId);
+    return { ...result, content_kind: mode };
+  }
   if (!noteId) throw new Error("Full text unavailable: parsing returned no note_id. AI summary was not used as full text.");
   let response: unknown;
   try {

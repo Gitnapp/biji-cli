@@ -14,7 +14,7 @@ import {
   type LocalMediaKind,
   type LocalMediaTokenResponse,
 } from "./api.js";
-import { LEGACY_API, request, type SseOptions } from "./client.js";
+import { checkApiResponse, LEGACY_API, request, type SseOptions } from "./client.js";
 import { markdownToTipTap } from "./markdown.js";
 import type { BijiResp, NoteSummary } from "./types.js";
 
@@ -295,9 +295,10 @@ export async function uploadLocalMedia(
 
   const tokenResp =
     kind === "video" ? await getLocalVideoUploadToken(tokenReq) : await getLocalAudioUploadToken(tokenReq);
+  checkApiResponse(tokenResp);
   const token: LocalMediaTokenResponse | undefined = tokenResp.c;
   if (!token?.token_info) {
-    throw new Error(`failed to obtain upload token: ${JSON.stringify(tokenResp).slice(0, 300)}`);
+    throw new Error("Failed to obtain upload token");
   }
 
   if (!token.is_uploaded) {
