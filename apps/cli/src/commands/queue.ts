@@ -1,7 +1,8 @@
 import { Command } from "commander";
 import * as fs from "fs";
 import {
-  addJob,
+  enqueueBatch,
+  type BatchOptions,
   cancelJob,
   clearAll,
   clearDone,
@@ -24,7 +25,7 @@ import {
   type UploadPayload,
 } from "@gitnapp/biji-queue";
 
-function readUrlFile(file: string): string[] {
+function readListFile(file: string): string[] {
   const out: string[] = [];
   const text = fs.readFileSync(file, "utf-8");
   for (const raw of text.split(/\r?\n/)) {
@@ -55,143 +56,49 @@ export function registerQueueCommand(program: Command): void {
     .command("queue")
     .description("Background job queue — submit URLs, worker runs in background");
 
-  q.command("add [urls...]")
-    .description("Enqueue one or more URLs as link jobs (worker auto-starts; duplicates skipped)")
-    .option("-f, --file <path>", "read URLs from a file (one per line; # comments)")
-    .option("--topic <alias>", "drop resulting notes into a KB topic")
-    .option("-p, --prompt <text>", "custom AI instruction (applies to every URL)")
-    .option("--batch <name>", "tag these jobs with a batch id (for status/retry)")
-    .option("--max-attempts <n>", "max attempts per job", "3")
-    .option("--force", "skip dedupe — enqueue even if an identical URL is pending/running/done")
-    .option("--no-daemon", "don't auto-start worker")
-    .option("--json", "JSON output")
-    .action(async (
-      urls: string[],
-      opts: {
-        file?: string;
-        topic?: string;
-        prompt?: string;
-        batch?: string;
-        maxAttempts?: string;
-        force?: boolean;
-        daemon?: boolean;
-        json?: boolean;
-      },
-    ) => {
-      const all = [...(urls ?? [])];
-      if (opts.file) all.push(...readUrlFile(opts.file));
-      if (!all.length) {
-        console.error("No URLs. Pass as args or via -f <file>.");
-        process.exit(1);
-      }
-      const ids: string[] = [];
-      const duplicates: Array<{ url: string; existing_id: string; status: string }> = [];
-      for (const url of all) {
-        const payload: LinkPayload = { url };
-        if (opts.prompt) payload.prompt = opts.prompt;
-        if (opts.topic) payload.topic_alias = opts.topic;
-        const r = addJob(
-          { kind: "link", payload, batch_id: opts.batch, max_attempts: Number(opts.maxAttempts ?? 3) },
-          { force: opts.force },
-        );
-        if (r.id) ids.push(r.id);
-        else if (r.deduped) duplicates.push({ url, existing_id: r.deduped.id, status: r.deduped.status });
-      }
-      const { daemon, pause } = startIfNeeded(opts.daemon !== false && ids.length > 0);
-      if (opts.json) {
-        console.log(JSON.stringify({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, daemon, pause }, null, 2));
-        return;
-      }
-      const skipNote = duplicates.length
-        ? `, skipped ${duplicates.length} duplicate${duplicates.length === 1 ? "" : "s"} (use --force to override)`
-        : "";
-      console.log(`Enqueued ${ids.length} new link job(s)${skipNote}.`);
-      if (duplicates.length) {
-        for (const d of duplicates.slice(0, 5)) {
-          console.log(`  · dup [${d.status}] ${d.existing_id}  ${d.url.slice(0, 60)}`);
-        }
-        if (duplicates.length > 5) console.log(`  · …and ${duplicates.length - 5} more`);
-      }
-      if (daemon) {
-        console.log(`Worker ${daemon.started ? "started" : "running"} (pid=${daemon.pid}, log=${logPath()})`);
-      } else if (pause) {
-        console.log(`Queue paused (${pause.reason}). Run biji queue resume when ready.`);
-      } else if (opts.daemon === false) {
-        console.log("Worker not started (--no-daemon). Run: biji queue worker  — or — biji queue add <url> (auto-starts)");
-      }
-      if (ids.length) console.log("Track:  biji queue status  |  biji queue list  |  biji queue logs -f");
-    });
-
-  q.command("upload [files...]")
-    .description("Enqueue local audio/video files as upload jobs (duplicates skipped)")
+  const add = q.command("add [urls...]")
+    .description("Enqueue URLs as link jobs (worker auto-starts unless paused)")
+    .option("-f, --file <path>", "read URLs from a file (one per line; # comments)");
+  const upload = q.command("upload [files...]")
+    .description("Enqueue local audio/video files as upload jobs")
     .option("-f, --file-list <path>", "read file paths from a list (one per line)")
-    .option("--topic <alias>", "drop resulting notes into a KB topic")
-    .option("-p, --prompt <text>", "custom AI instruction")
-    .option("-k, --kind <audio|video>", "force media kind (auto-detected from extension)")
-    .option("--batch <name>", "tag these jobs with a batch id")
-    .option("--max-attempts <n>", "max attempts per job", "3")
-    .option("--force", "skip dedupe — enqueue even if the same file is pending/running/done")
-    .option("--no-daemon", "don't auto-start worker")
-    .option("--json", "JSON output")
-    .action((
-      files: string[],
-      opts: {
-        fileList?: string;
-        topic?: string;
-        prompt?: string;
-        kind?: "audio" | "video";
-        batch?: string;
-        maxAttempts?: string;
-        force?: boolean;
-        daemon?: boolean;
-        json?: boolean;
-      },
-    ) => {
-      const all = [...(files ?? [])];
-      if (opts.fileList) all.push(...readUrlFile(opts.fileList));
-      if (!all.length) {
-        console.error("No files. Pass as args or via -f <list>.");
-        process.exit(1);
-      }
-      if (opts.kind && opts.kind !== "audio" && opts.kind !== "video") {
-        console.error(`--kind must be 'audio' or 'video', got: ${opts.kind}`);
-        process.exit(1);
-      }
-      const ids: string[] = [];
-      const duplicates: Array<{ file: string; existing_id: string; status: string }> = [];
-      for (const file of all) {
-        const payload: UploadPayload = { file };
-        if (opts.prompt) payload.prompt = opts.prompt;
-        if (opts.topic) payload.topic_alias = opts.topic;
-        if (opts.kind) payload.kind = opts.kind;
-        const r = addJob(
-          { kind: "upload", payload, batch_id: opts.batch, max_attempts: Number(opts.maxAttempts ?? 3) },
-          { force: opts.force },
-        );
-        if (r.id) ids.push(r.id);
-        else if (r.deduped) duplicates.push({ file, existing_id: r.deduped.id, status: r.deduped.status });
-      }
-      const { daemon, pause } = startIfNeeded(opts.daemon !== false && ids.length > 0);
-      if (opts.json) {
-        console.log(JSON.stringify({ enqueued: ids.length, ids, skipped: duplicates.length, duplicates, daemon, pause }, null, 2));
-        return;
-      }
-      const skipNote = duplicates.length
-        ? `, skipped ${duplicates.length} duplicate${duplicates.length === 1 ? "" : "s"} (use --force to override)`
-        : "";
-      console.log(`Enqueued ${ids.length} new upload job(s)${skipNote}.`);
-      if (duplicates.length) {
-        for (const d of duplicates.slice(0, 5)) {
-          console.log(`  · dup [${d.status}] ${d.existing_id}  ${d.file.slice(0, 60)}`);
+    .option("-k, --kind <audio|video>", "force media kind (auto-detected from extension)");
+
+  for (const [cmd, kind] of [[add, "link"], [upload, "upload"]] as const) {
+    cmd
+      .option("--topic <alias>", "drop resulting notes into a KB topic")
+      .option("-p, --prompt <text>", "custom AI instruction")
+      .option("--batch <name>", "tag these jobs with a batch id (for status/retry)")
+      .option("--max-attempts <n>", "max attempts per job", Number, 3)
+      .option("--force", "skip dedupe, even if a note was already created")
+      .option("--no-daemon", "don't auto-start worker")
+      .option("--json", "JSON output")
+      .action((targets: string[], opts: BatchOptions & { file?: string; fileList?: string; json?: boolean }) => {
+        const file = opts.file ?? opts.fileList;
+        const all = [...targets, ...(file ? readListFile(file) : [])];
+        if (!all.length) throw new Error(`No ${kind === "link" ? "URLs" : "files"}. Pass as args or via -f <file>.`);
+        if (opts.kind !== undefined && opts.kind !== "audio" && opts.kind !== "video") {
+          throw new Error("--kind must be 'audio' or 'video'");
         }
-        if (duplicates.length > 5) console.log(`  · …and ${duplicates.length - 5} more`);
-      }
-      if (daemon) {
-        console.log(`Worker ${daemon.started ? "started" : "running"} (pid=${daemon.pid}, log=${logPath()})`);
-      } else if (pause) {
-        console.log(`Queue paused (${pause.reason}). Run biji queue resume when ready.`);
-      }
-    });
+        const result = enqueueBatch(kind, all, opts);
+        if (opts.json) return void console.log(JSON.stringify(result, null, 2));
+        const { enqueued, skipped, duplicates, daemon, pause } = result;
+        const skipNote = skipped ? `, skipped ${skipped} duplicate(s) (use --force to override)` : "";
+        console.log(`Enqueued ${enqueued} new ${kind} job(s)${skipNote}.`);
+        for (const d of duplicates.slice(0, 5)) {
+          console.log(`  · dup [${d.status}] ${d.existing_id}  ${("url" in d ? d.url : d.file).slice(0, 60)}`);
+        }
+        if (skipped > 5) console.log(`  · …and ${skipped - 5} more`);
+        if (daemon) {
+          console.log(`Worker ${daemon.started ? "started" : "running"} (pid=${daemon.pid}, log=${logPath()})`);
+        } else if (pause) {
+          console.log(`Queue paused (${pause.reason}). Run biji queue resume when ready.`);
+        } else if (opts.daemon === false) {
+          console.log("Worker not started (--no-daemon). Run: biji queue worker");
+        }
+        if (enqueued) console.log("Track:  biji queue status  |  biji queue list  |  biji queue logs -f");
+      });
+  }
 
   q.command("pause")
     .description("Pause the whole queue, allowing in-flight jobs to finish")

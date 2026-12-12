@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolve } from "node:path";
 import { dbPath } from "./paths.js";
 import type { Job, JobKind, JobPayload, JobResult, JobStatus, LinkPayload, UploadPayload } from "./types.js";
 
@@ -48,10 +49,32 @@ function transaction<T>(d: DatabaseSync, fn: () => T): T {
 export function db(): DatabaseSync {
   if (_db) return _db;
   const { DatabaseSync } = loadDriver();
-  _db = new DatabaseSync(dbPath());
-  _db.exec("PRAGMA journal_mode = WAL");
-  _db.exec("PRAGMA busy_timeout = 5000");
-  _db.exec(`
+  const d = new DatabaseSync(dbPath());
+  try {
+    initialize(d);
+  } catch (err) {
+    d.close();
+    throw err;
+  }
+  _db = d;
+  return d;
+}
+
+function initialize(d: DatabaseSync): void {
+  d.exec("PRAGMA busy_timeout = 5000");
+  // Two first-time openers can both hold a read lock. SQLite may skip its
+  // busy handler when upgrading to WAL to avoid deadlock. Retry only that step.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      d.exec("PRAGMA journal_mode = WAL");
+      break;
+    } catch (err) {
+      const busy = (err as { errcode?: number }).errcode === 5 || (err as Error).message === "database is locked";
+      if (!busy || attempt >= 5) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** attempt);
+    }
+  }
+  d.exec(`
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
       kind TEXT NOT NULL,
@@ -64,7 +87,8 @@ export function db(): DatabaseSync {
       batch_id TEXT,
       created_at INTEGER NOT NULL,
       started_at INTEGER,
-      finished_at INTEGER
+      finished_at INTEGER,
+      dedupe_key TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_status_created ON jobs(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_batch ON jobs(batch_id);
@@ -74,8 +98,7 @@ export function db(): DatabaseSync {
       paused_at INTEGER NOT NULL
     );
   `);
-  migrate(_db);
-  return _db;
+  migrate(d);
 }
 
 /**
@@ -85,17 +108,18 @@ export function db(): DatabaseSync {
  */
 export function dedupeKey(kind: JobKind, payload: JobPayload): string {
   if (kind === "link") return `link:${(payload as LinkPayload).url}`;
-  if (kind === "upload") return `upload:${(payload as UploadPayload).file}`;
+  if (kind === "upload") return `upload:${resolve((payload as UploadPayload).file)}`;
   return `${kind}:${JSON.stringify(payload)}`;
 }
 
 function migrate(d: DatabaseSync): void {
   const cols = d.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === "dedupe_key")) {
-    d.exec("ALTER TABLE jobs ADD COLUMN dedupe_key TEXT");
-    const rows = d.prepare("SELECT id, kind, payload FROM jobs").all() as Array<{ id: string; kind: string; payload: string }>;
-    const upd = d.prepare("UPDATE jobs SET dedupe_key = ? WHERE id = ?");
     transaction(d, () => {
+      if (d.prepare("PRAGMA table_info(jobs)").all().some(c => c.name === "dedupe_key")) return;
+      d.exec("ALTER TABLE jobs ADD COLUMN dedupe_key TEXT");
+      const rows = d.prepare("SELECT id, kind, payload FROM jobs").all() as Array<{ id: string; kind: string; payload: string }>;
+      const upd = d.prepare("UPDATE jobs SET dedupe_key = ? WHERE id = ?");
       for (const r of rows) {
         try {
           const p = JSON.parse(r.payload) as JobPayload;
@@ -151,37 +175,40 @@ export interface AddJobResult {
   deduped?: Job;
 }
 
-/**
- * Find live (non-terminal) jobs with the same dedupe key. "Live" here means
- * pending / running / done — `done` is included so we don't create a second
- * note for the same target. Failed and canceled jobs do NOT block re-submission.
- */
+// A partial failure with a note ID also protects an already-created note.
+const LIVE_BY_KEY = `SELECT * FROM jobs WHERE dedupe_key = ?
+  AND (status IN ('pending','running','done') OR (status='failed' AND result IS NOT NULL))
+  ORDER BY created_at DESC, rowid DESC`;
+
 export function findLiveByDedupeKey(key: string): Job[] {
-  const rows = db().prepare(
-    "SELECT * FROM jobs WHERE dedupe_key = ? AND status IN ('pending','running','done') ORDER BY created_at DESC",
-  ).all(key) as Array<Record<string, unknown>>;
-  return rows.map(rowToJob);
+  return db().prepare(LIVE_BY_KEY).all(key).map(rowToJob);
 }
 
 export function addJob(input: AddJobInput, opts: AddJobOptions = {}): AddJobResult {
-  const key = dedupeKey(input.kind, input.payload);
-  if (!opts.force) {
-    const existing = findLiveByDedupeKey(key);
-    if (existing.length > 0) return { deduped: existing[0] };
-  }
-  const id = genId();
-  db().prepare(
+  return addJobs([input], opts)[0];
+}
+
+/** A write lock covers both lookup and insert, including across CLI/MCP processes. */
+export function addJobs(inputs: AddJobInput[], opts: AddJobOptions = {}): AddJobResult[] {
+  if (!inputs.length) return [];
+  const d = db();
+  const find = d.prepare(`${LIVE_BY_KEY} LIMIT 1`);
+  const insert = d.prepare(
     "INSERT INTO jobs (id, kind, payload, status, attempt, max_attempts, batch_id, created_at, dedupe_key) VALUES (?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
-  ).run(
-    id,
-    input.kind,
-    JSON.stringify(input.payload),
-    input.max_attempts ?? 3,
-    input.batch_id ?? null,
-    Date.now(),
-    key,
   );
-  return { id };
+  return transaction(d, () => inputs.map(input => {
+    const attempts = input.max_attempts ?? 3;
+    if (!Number.isSafeInteger(attempts) || attempts < 1) throw new Error("max attempts must be a positive integer");
+    const payload = input.kind === "upload"
+      ? { ...input.payload, file: resolve((input.payload as UploadPayload).file) }
+      : input.payload;
+    const key = dedupeKey(input.kind, payload);
+    const existing = !opts.force && find.get(key);
+    if (existing) return { deduped: rowToJob(existing) };
+    const id = genId();
+    insert.run(id, input.kind, JSON.stringify(payload), attempts, input.batch_id ?? null, Date.now(), key);
+    return { id };
+  }));
 }
 
 export interface QueuePause {
