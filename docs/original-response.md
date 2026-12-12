@@ -41,3 +41,14 @@ original. It does not retry the creation request or silently fall back to a
 summary. Server readiness/status codes for originals have not been independently
 verified; unavailable originals report an error rather than initiating another
 possibly billable parse.
+
+## Read-only recovery in 0.5.0
+
+`get <note_id> --original` uses the same decoder via `readOriginal` in the shared
+client. A numeric note ID goes directly to the original endpoint. A non-numeric
+slug first requires a note lookup. Neither path submits another analysis.
+
+`queue export --batch NAME --out DIR` reads assigned IDs from completed and
+interrupted jobs. An original is saved only after the dedicated endpoint returns
+usable text. Queue completion alone does not verify original availability.
+Use `--dry-run --json` to inspect missing IDs and existing files offline.

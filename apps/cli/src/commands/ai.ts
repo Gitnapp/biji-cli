@@ -21,13 +21,14 @@ auto-refreshes before each call. Most commands accept --json for machine output.
   biji write -t "<title>" -f <file>   # from a file; or pipe via stdin
   biji search "<query>" -n 15         # full-text search
   biji get <prime_id>                 # fetch one note
+  biji get <note_id> --original --content-only  # existing original or transcript, no new parse
   biji edit <id>                      # open in $EDITOR
   biji rm <prime_id>                  # delete (goes to recycle bin)
   biji link <url>                     # parse URL, print full original text
   biji link summary <url> -p "<prompt>" # explicit AI summary (streaming)
 
 ## Knowledge base (topics)
-  biji kb list                        # list topics with id_alias + counts
+  biji kb list --all                  # list all managed topics with id_alias + counts
   biji kb create "<name>" -d "<desc>" # create a new KB topic
   biji kb edit <alias> -n "<name>"    # rename or update topic description
   biji kb delete <alias> -y           # delete a KB topic (requires -y)
@@ -49,7 +50,13 @@ auto-refreshes before each call. Most commands accept --json for machine output.
 ## Background queue (bulk, non-blocking — worker auto-spawns, dedupes)
   biji queue add -f urls.txt --topic <alias> --batch <name>
   biji queue upload ./recordings/*.mp3
-  biji queue status | list | logs -f | retry --all-failed
+  biji queue status --batch <name> --json
+  biji queue list --batch <name> --status failed
+  biji queue export --batch <name> --out <dir> --dry-run --json
+  biji queue export --batch <name> --out <dir> --limit 10
+  biji queue pause                    # all batches, in-flight jobs finish
+  biji queue resume                   # all batches, only after quota is available
+  biji queue retry --all-failed --batch <name>   # skips assigned note IDs
 
 ## MCP server
 Install into an AI client automatically:
@@ -57,14 +64,16 @@ Install into an AI client automatically:
   biji setup list                     # show config paths + current status
   biji setup add --file <config.json> # any other client (prints the snippet too)
 Run directly: biji mcp   (stdio; or without installing: npx -y @gitnapp/biji-cli mcp)
-The MCP server exposes ~81 tools (notes / tags / topics / KB / Yoda chat / AI writing
-/ media upload / export / Canvas) plus 6 queue tools sharing the CLI's daemon.
+The MCP server includes nine queue tools sharing the CLI's worker and pause state.
 
 Parsing: --json content defaults to full text (content_kind=fulltext,
 content_source=original). Only summary subcommands return AI summary content.
 --quiet suppresses streaming but still prints content. Missing original text
 fails explicitly; no silent summary fallback. --prompt still steers note creation.
-Queue returns job metadata, export --wait returns a finished export task/URL.
+Queue jobs store metadata. A done job does not prove its original was saved.
+4001 pauses new claims. Check queue status before resuming. If a job already
+has a note_id, use get --original or queue export to recover it without re-parsing.
+Queue export skips existing files. Export --wait returns a server export task/URL.
 
 Tip: append --json to most commands for structured output you can parse.`;
 
