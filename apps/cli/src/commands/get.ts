@@ -1,13 +1,33 @@
 import { Command } from "commander";
-import { getNoteFromLegacy } from "@gitnapp/biji-client";
+import { checkApiResponse, getNoteFromLegacy, noteIdOf, readOriginal } from "@gitnapp/biji-client";
+
+async function resolveNoteId(id: string): Promise<string> {
+  if (!noteIdOf(id)) throw new Error("Invalid note ID or slug");
+  if (/^\d+$/.test(id)) return id;
+  const res = await getNoteFromLegacy(id);
+  checkApiResponse(res);
+  const noteId = noteIdOf(res.c?.data?.note_id ?? res.c?.note_id);
+  if (!noteId) throw new Error("Note not found or missing note_id");
+  return noteId;
+}
 
 export function registerGetCommand(program: Command): void {
   program
     .command("get <id>")
     .description("Print a note by note_id (numeric) or prime_id (slug)")
-    .option("--json", "output raw API response")
+    .option("--original", "read the existing original text or transcript without re-parsing")
+    .option("--json", "output raw note, or normalized full text with --original")
     .option("--content-only", "print only the markdown content")
-    .action(async (id: string, opts: { json?: boolean; contentOnly?: boolean }) => {
+    .action(async (id: string, opts: { original?: boolean; json?: boolean; contentOnly?: boolean }) => {
+      if (opts.original) {
+        const original = await readOriginal(await resolveNoteId(id));
+        if (opts.json) console.log(JSON.stringify(original, null, 2));
+        else {
+          process.stdout.write(original.content);
+          if (!opts.contentOnly && !original.content.endsWith("\n")) process.stdout.write("\n");
+        }
+        return;
+      }
       const res = await getNoteFromLegacy(id);
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));

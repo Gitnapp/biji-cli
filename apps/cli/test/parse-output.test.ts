@@ -6,6 +6,7 @@ import { registerLinkCommand } from "../src/commands/link.js";
 import { registerUploadCommand } from "../src/commands/upload.js";
 import { registerKbCommand } from "../src/commands/kb.js";
 import { registerExportCommand } from "../src/commands/export.js";
+import { registerGetCommand } from "../src/commands/get.js";
 import { originalText, selectParseOutput } from "../src/parse-output.js";
 import { runLinkJob, runUploadJob } from "@gitnapp/biji-queue";
 import originals from "./fixtures/original-responses.json";
@@ -184,6 +185,51 @@ test("missing note_id never triggers a lookup or uses generated content", async 
   const original = t.mock.method(api, "getNoteOriginal", async () => { throw new Error("must not call"); });
   await assert.rejects(selectParseOutput({ content: SUMMARY }, "fulltext"), /no note_id/);
   assert.equal(original.mock.callCount(), 0);
+});
+
+test("get --original reads an existing numeric ID once, without generating anything", async (t) => {
+  const output = capture(t);
+  const requests: string[] = [];
+  const id = "1823456789012345678";
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push(`${init.method} ${url}`);
+    return Response.json(originals.audio);
+  });
+  await program(registerGetCommand).parseAsync(["get", id, "--original", "--json"], { from: "user" });
+  assert.deepEqual(requests, [`GET https://notes-api.biji.com/voicenotes/web/notes/${id}/original`]);
+  assert.deepEqual(JSON.parse(output()), {
+    note_id: id, content: "First spoken sentence.\nSecond spoken sentence.",
+    content_kind: "fulltext", content_source: "original",
+  });
+});
+
+test("get --original resolves a slug and preserves exact content-only output", async (t) => {
+  const output = capture(t);
+  const note = t.mock.method(api, "getNoteFromLegacy", async () => ({ c: { data: parsed } }));
+  const original = t.mock.method(api, "getNoteOriginal", async () => ({ c: { content: FULL } }));
+  await program(registerGetCommand).parseAsync(["get", "some-slug", "--original", "--content-only"], { from: "user" });
+  assert.deepEqual(note.mock.calls[0].arguments, ["some-slug"]);
+  assert.deepEqual(original.mock.calls[0].arguments, ["123"]);
+  assert.equal(output(), FULL);
+});
+
+test("get --original refuses malformed IDs and errors with misleading content", async (t) => {
+  const output = capture(t);
+  const original = t.mock.method(api, "getNoteOriginal", async () => ({ code: 4001, c: { content: SUMMARY } }));
+  for (const id of ["0", "../123", "id?param=1", " "]) {
+    await assert.rejects(program(registerGetCommand).parseAsync(["get", id, "--original"], { from: "user" }), /invalid/i);
+  }
+  assert.equal(original.mock.callCount(), 0);
+  await assert.rejects(program(registerGetCommand).parseAsync(["get", "123", "--original", "--json"], { from: "user" }), /4001/);
+  assert.equal(output(), "");
+});
+
+test("plain get --json still returns the unmodified note response", async (t) => {
+  const output = capture(t);
+  const response = { c: { data: parsed } };
+  t.mock.method(api, "getNoteFromLegacy", async () => response);
+  await program(registerGetCommand).parseAsync(["get", "123", "--json"], { from: "user" });
+  assert.deepEqual(JSON.parse(output()), response);
 });
 
 test("original endpoint business errors and HTTP errors reject", async (t) => {

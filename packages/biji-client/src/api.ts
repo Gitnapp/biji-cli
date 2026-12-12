@@ -55,7 +55,7 @@ export async function getNote(noteId: string) {
 }
 
 export async function getNoteFromLegacy(idOrPrime: string) {
-  return request<BijiResp<{ data?: NoteSummary }>>(LEGACY_API, `/voicenotes/web/notes/${idOrPrime}`);
+  return request<BijiResp<{ data?: NoteSummary; note_id?: string }>>(LEGACY_API, `/voicenotes/web/notes/${idOrPrime}`);
 }
 
 export async function searchNotes(query: string, page = 1, pageSize = 20) {
