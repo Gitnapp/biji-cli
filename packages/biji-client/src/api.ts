@@ -603,7 +603,7 @@ export async function aiAnalyzeLink(url: string, options?: AiAnalyzeLinkOptions)
   const path = options?.topic_id ? "/voicenotes/web/topics/notes/stream" : "/voicenotes/web/notes/stream";
   if (options?.topic_id) body.topic_id = options.topic_id;
   if (options?.topic_directory_id) body.topic_directory_id = options.topic_directory_id;
-  return requestSSE(LEGACY_API, path, body, { onChunk: options?.onChunk });
+  return requestSSE(LEGACY_API, path, body, options);
 }
 
 // ──────────────────── AI: Yoda Chat ────────────────────
@@ -882,16 +882,18 @@ export interface LocalMediaTokenResponse {
 }
 
 /** Step 1: request an OSS presigned URL for a local audio file. */
-export async function getLocalAudioUploadToken(req: LocalMediaTokenRequest) {
+export async function getLocalAudioUploadToken(req: LocalMediaTokenRequest, signal?: AbortSignal) {
   return request<{ c?: LocalMediaTokenResponse }>(LEGACY_API, "/voicenotes/web/notes/local_audio/token", {
+    signal,
     method: "POST",
     body: req,
   });
 }
 
 /** Step 1 for video — biji uses a parallel endpoint, mirroring the audio shape. */
-export async function getLocalVideoUploadToken(req: LocalMediaTokenRequest) {
+export async function getLocalVideoUploadToken(req: LocalMediaTokenRequest, signal?: AbortSignal) {
   return request<{ c?: LocalMediaTokenResponse }>(LEGACY_API, "/voicenotes/web/notes/local_video/token", {
+    signal,
     method: "POST",
     body: req,
   });
@@ -903,11 +905,12 @@ export async function getLocalVideoUploadToken(req: LocalMediaTokenRequest) {
  * Includes the OSS callback header that triggers biji's `notify.luojilab.com` webhook,
  * which is what binds the uploaded file to `file_id` for the subsequent AI stream call.
  */
-export async function uploadMediaToOss(token: LocalMediaTokenInfo, bytes: ArrayBuffer | Uint8Array): Promise<void> {
+export async function uploadMediaToOss(token: LocalMediaTokenInfo, bytes: ArrayBuffer | Uint8Array, signal?: AbortSignal): Promise<void> {
   const view = bytes instanceof Uint8Array
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     : new Uint8Array(bytes);
   const resp = await fetch(token.put_sign_url, {
+    signal,
     method: "PUT",
     headers: {
       "Content-Type": token.put_content_type,
@@ -980,7 +983,7 @@ export async function aiAnalyzeLocalAudio(
   const path = options?.topic_id
     ? "/voicenotes/web/topics/notes/stream_on_local_audio"
     : "/voicenotes/web/notes/stream_on_local_audio";
-  return requestSSE(LEGACY_API, path, body, { onChunk: options?.onChunk });
+  return requestSSE(LEGACY_API, path, body, options);
 }
 
 /** Step 3 for video — same shape as audio with `local_video` paths. */
@@ -993,7 +996,7 @@ export async function aiAnalyzeLocalVideo(
   const path = options?.topic_id
     ? "/voicenotes/web/topics/notes/stream_on_local_video"
     : "/voicenotes/web/notes/stream_on_local_video";
-  return requestSSE(LEGACY_API, path, body, { onChunk: options?.onChunk });
+  return requestSSE(LEGACY_API, path, body, options);
 }
 
 export async function getYodaPublicShare(shareId: string) {

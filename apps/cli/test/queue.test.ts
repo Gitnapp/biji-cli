@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -12,10 +12,26 @@ function sandbox(t: TestContext) {
   const mock = join(home, "mock.cjs");
   const cli = resolve(__dirname, "../dist/biji.js");
   writeFileSync(mock, `
+    const fs = require("node:fs");
+    const timeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 600000 ? 100 : ms, ...args);
+    if (fs.existsSync("later")) Date.now = () => +new Date() + 16 * 60_000;
     globalThis.fetch = async (url, init) => {
       const source = JSON.parse(init.body).attachments[0].url;
       if (source.endsWith("/quota")) return Response.json({ code: 4001 });
       const start = { msg_type: -1, data: { note_id: "123" } };
+      if (source.endsWith("/timeout") || source.endsWith("/crash")) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify(start) + "\\n\\n"));
+            init.signal?.addEventListener("abort", () => {
+              fs.writeFileSync("aborted", "");
+              controller.error(new Error("aborted"));
+            });
+            if (source.endsWith("/crash")) setImmediate(() => process.exit(88));
+          },
+        }));
+      }
       const text = { msg_type: 1, data: { msg: "content" } };
       const events = source.endsWith("/partial") ? [start] : [start, text];
       return new Response(events.map(e => "data: " + JSON.stringify(e) + "\\n\\n").join(""));
@@ -79,6 +95,30 @@ test("quota pauses claims across restarts without consuming a retry or creating 
   assert.equal(json("status", "--batch", "A").counts.done, 3);
   assert.equal(json("status", "--batch", "B").counts.done, 1);
   assert.equal(json("status").pause, null);
+});
+
+test("a timed-out stream is aborted and its assigned ID survives without another POST", (t) => {
+  const { home, ok, json } = sandbox(t);
+  const { ids } = json("add", "https://example.test/timeout", "--no-daemon");
+  ok("worker", "--drain");
+  const job = JSON.parse(ok("show", ids[0]));
+  assert.ok(existsSync(join(home, "aborted")));
+  assert.equal(job.attempt, 1);
+  assert.equal(job.status, "failed");
+  assert.equal(job.result.note_id, "123");
+  assert.match(job.error, /timed out/i);
+});
+
+test("worker crash after note creation preserves the ID for read-only recovery", (t) => {
+  const { home, ok, json, run } = sandbox(t);
+  const { ids } = json("add", "https://example.test/crash", "--no-daemon");
+  assert.equal(run("worker", "--drain").status, 88);
+  writeFileSync(join(home, "later"), "");
+  ok("worker", "--drain");
+  const job = JSON.parse(ok("show", ids[0]));
+  assert.equal(job.status, "failed");
+  assert.equal(job.attempt, 1);
+  assert.equal(job.result.note_id, "123");
 });
 
 test("concurrent submissions and duplicates within a batch produce just one job per URL", async (t) => {

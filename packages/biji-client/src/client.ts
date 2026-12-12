@@ -50,6 +50,7 @@ function checkStreamError(value: unknown, id?: string): void {
 }
 
 export interface RequestOptions {
+  signal?: AbortSignal;
   method?: string;
   body?: unknown;
   params?: Record<string, string | number | undefined>;
@@ -91,12 +92,13 @@ export async function request<T = unknown>(
     const qs = sp.toString();
     if (qs) url += (url.includes("?") ? "&" : "?") + qs;
   }
-  const init: RequestInit = { method, headers: buildHeaders(baseUrl, extraHeaders) };
+  const init: RequestInit = { method, headers: buildHeaders(baseUrl, extraHeaders), signal: options.signal };
   if (body !== undefined) init.body = JSON.stringify(body);
   const resp = await fetch(url, init);
   const text = await resp.text();
   if (!resp.ok) {
-    throw new Error(`${method} ${url} → ${resp.status} ${resp.statusText}\n${text.slice(0, 500)}`);
+    checkApiResponse(parseJson(text));
+    throw new BijiApiError(`${method} ${path} → HTTP ${resp.status}`, resp.status);
   }
   try {
     return JSON.parse(text) as T;
@@ -121,6 +123,9 @@ export interface SseResult {
 }
 
 export interface SseOptions {
+  signal?: AbortSignal;
+  /** Checkpoint the assigned note before processing the rest of a long stream. */
+  onNoteId?: (id: string) => void;
   /** Called for every content chunk as it arrives — enables real-time streaming UX. */
   onChunk?: (text: string) => void;
 }
@@ -139,6 +144,7 @@ export async function requestSSE(
   const url = `${baseUrl}${path}`;
   const resp = await fetch(url, {
     method: "POST",
+    signal: options.signal,
     headers: { ...buildHeaders(baseUrl), Accept: "text/event-stream", Connection: "keep-alive" },
     body: JSON.stringify(body),
   });
@@ -201,7 +207,10 @@ export async function requestSSE(
       const inner = typeof msg === "string" ? parseJson(msg) : msg;
       checkApiResponse(inner, id);
       if (parsed.msg_type === -1) {
-        if (id) noteId = id;
+        if (id && id !== noteId) {
+          noteId = id;
+          options.onNoteId?.(id);
+        }
         if (parsed.data?.link_title) linkTitle = parsed.data.link_title;
       } else if (parsed.msg_type === 1 && typeof msg === "string" && msg && msg !== "stop") {
         if (inner && typeof inner === "object" && !Array.isArray(inner)) {

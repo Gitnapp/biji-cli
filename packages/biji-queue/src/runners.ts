@@ -1,4 +1,4 @@
-import { analyzeLink, BijiApiError, noteIdOf, resolveKbTopic, uploadLocalMedia } from "@gitnapp/biji-client";
+import { analyzeLink, BijiApiError, noteIdOf, resolveKbTopic, uploadLocalMedia, type SseOptions } from "@gitnapp/biji-client";
 import type { JobResult, LinkPayload, UploadPayload } from "./types.js";
 
 /**
@@ -25,9 +25,10 @@ function completedParse(result: { note_id?: string; content: string }) {
   return { note_id: id, content_length: result.content.length };
 }
 
-export async function runLinkJob(payload: LinkPayload): Promise<JobResult> {
+export async function runLinkJob(payload: LinkPayload, opts: SseOptions = {}): Promise<JobResult> {
   const meta = await cachedKbTopic(payload.topic_alias);
   const result = await analyzeLink(payload.url, {
+    ...opts,
     prompt: payload.prompt,
     topic_id: meta.topic_id,
     topic_directory_id: meta.topic_directory_id,
@@ -39,9 +40,10 @@ export async function runLinkJob(payload: LinkPayload): Promise<JobResult> {
   };
 }
 
-export async function runUploadJob(payload: UploadPayload): Promise<JobResult> {
+export async function runUploadJob(payload: UploadPayload, opts: SseOptions = {}): Promise<JobResult> {
   const meta = await cachedKbTopic(payload.topic_alias);
   const result = await uploadLocalMedia(payload.file, {
+    ...opts,
     kind: payload.kind,
     duration_ms: payload.duration_ms,
     prompt: payload.prompt,

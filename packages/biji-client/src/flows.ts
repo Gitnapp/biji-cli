@@ -231,6 +231,8 @@ export async function analyzeLink(url: string, options: AnalyzeLinkOptions = {})
     prompt: options.prompt,
     topic_id: options.topic_id,
     topic_directory_id: options.topic_directory_id,
+    signal: options.signal,
+    onNoteId: options.onNoteId,
     onChunk: options.onChunk,
   };
   const sse = await aiAnalyzeLink(url, sdkOptions);
@@ -249,7 +251,7 @@ export async function analyzeLink(url: string, options: AnalyzeLinkOptions = {})
 const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac", ".opus", ".webm"]);
 const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"]);
 
-export interface UploadLocalMediaOptions {
+export interface UploadLocalMediaOptions extends SseOptions {
   /** Force the media kind. Auto-detected from file extension otherwise. */
   kind?: LocalMediaKind;
   /** Override duration in milliseconds. If omitted, defaults to 0 and biji will probe it server-side. */
@@ -259,7 +261,6 @@ export interface UploadLocalMediaOptions {
   topic_directory_id?: string;
   /** "custom" (default) lets biji infer; some flows use named template ids. */
   prompt_template_id?: string;
-  onChunk?: (text: string) => void;
 }
 
 export interface UploadLocalMediaResult {
@@ -294,7 +295,7 @@ export async function uploadLocalMedia(
   };
 
   const tokenResp =
-    kind === "video" ? await getLocalVideoUploadToken(tokenReq) : await getLocalAudioUploadToken(tokenReq);
+    kind === "video" ? await getLocalVideoUploadToken(tokenReq, opts.signal) : await getLocalAudioUploadToken(tokenReq, opts.signal);
   checkApiResponse(tokenResp);
   const token: LocalMediaTokenResponse | undefined = tokenResp.c;
   if (!token?.token_info) {
@@ -302,7 +303,7 @@ export async function uploadLocalMedia(
   }
 
   if (!token.is_uploaded) {
-    await uploadMediaToOss(token.token_info, buf);
+    await uploadMediaToOss(token.token_info, buf, opts.signal);
   }
 
   const sseOpts = {
@@ -310,6 +311,8 @@ export async function uploadLocalMedia(
     topic_id: opts.topic_id,
     topic_directory_id: opts.topic_directory_id,
     prompt_template_id: opts.prompt_template_id,
+    signal: opts.signal,
+    onNoteId: opts.onNoteId,
     onChunk: opts.onChunk,
   };
 

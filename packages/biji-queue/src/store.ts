@@ -246,6 +246,11 @@ export function claimNext(): Job | null {
   });
 }
 
+/** A worker can die after the remote write but before the summary finishes. */
+export function checkpointNote(id: string, noteId: string): void {
+  db().prepare("UPDATE jobs SET result=? WHERE id=? AND status='running'").run(JSON.stringify({ note_id: noteId }), id);
+}
+
 export function finishJob(id: string, result: JobResult): void {
   db().prepare(
     "UPDATE jobs SET status='done', result=?, error=NULL, finished_at=? WHERE id=?",
@@ -279,15 +284,20 @@ export function pauseForQuota(id: string, error: string, noteId?: string): void 
 /**
  * Worker startup recovery: jobs whose `started_at` is older than
  * `stuckThresholdMs` are considered abandoned (previous worker crashed mid-run)
- * and returned to 'pending'. The threshold avoids misclassifying a job that's
+ * and returned to 'pending' unless a note was already created. The threshold avoids misclassifying a job that's
  * genuinely still in-flight on a sibling worker. Jobs without a `started_at`
  * (legacy rows) are always reset.
  */
 export function resetStuckRunning(stuckThresholdMs: number): number {
   const cutoff = Date.now() - stuckThresholdMs;
   return db().prepare(
-    "UPDATE jobs SET status='pending', started_at=NULL WHERE status='running' AND (started_at IS NULL OR started_at < ?)",
-  ).run(cutoff).changes as number;
+    `UPDATE jobs SET
+       status=CASE WHEN result IS NULL THEN 'pending' ELSE 'failed' END,
+       started_at=CASE WHEN result IS NULL THEN NULL ELSE started_at END,
+       finished_at=CASE WHEN result IS NULL THEN NULL ELSE ? END,
+       error=CASE WHEN result IS NULL THEN error ELSE 'Worker interrupted after note creation; recover with get --original' END
+     WHERE status='running' AND (started_at IS NULL OR started_at < ?)`,
+  ).run(Date.now(), cutoff).changes as number;
 }
 
 export interface CountsByStatus {
