@@ -17,8 +17,9 @@ export class BijiApiError extends Error {
 /** Only interpret numeric envelope fields. Ordinary text can contain "4001". */
 export function checkApiResponse(value: unknown, noteId?: string): void {
   if (!value || typeof value !== "object") return;
-  const v = value as { h?: { c?: unknown }; code?: unknown; status_code?: unknown };
-  for (const raw of [v.h?.c, v.code, v.status_code]) {
+  const v = value as { h?: { c?: unknown }; code?: unknown; status_code?: unknown; status?: unknown };
+  const limit = [4001, 40014, "4001", "40014"].includes(v.status as string | number) ? v.status : undefined;
+  for (const raw of [v.h?.c, v.code, v.status_code, limit]) {
     if (typeof raw !== "number" && (typeof raw !== "string" || !/^-?\d+$/.test(raw))) continue;
     const code = Number(raw);
     if (!code || code === 200) continue;
@@ -37,7 +38,7 @@ function parseJson(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return undefined; }
 }
 
-function checkStreamError(value: unknown, id?: string): void {
+function checkStreamError(value: unknown, id?: string, httpStatus?: number): void {
   if (!value || typeof value !== "object") return;
   const v = value as { data?: { msg?: unknown; note_id?: unknown }; error?: unknown };
   const noteId = noteIdOf(v.data?.note_id) ?? id;
@@ -45,7 +46,7 @@ function checkStreamError(value: unknown, id?: string): void {
   checkApiResponse(v.data, noteId);
   if (v.error) {
     checkApiResponse(v.error, noteId);
-    throw new BijiApiError("Stream error", undefined, noteId);
+    throw new BijiApiError(httpStatus ? `Stream failed: HTTP ${httpStatus}` : "Stream error", httpStatus, noteId);
   }
 }
 
@@ -150,7 +151,7 @@ export async function requestSSE(
   });
 
   if (!resp.ok || !resp.body) {
-    checkStreamError(await resp.json().catch(() => null));
+    checkStreamError(await resp.json().catch(() => null), undefined, resp.status);
     throw new BijiApiError(`Stream failed: HTTP ${resp.status}`, resp.status);
   }
 

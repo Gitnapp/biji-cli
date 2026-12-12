@@ -16,6 +16,7 @@ for (const [name, body, status, expected] of [
   ["SSE quota", event({ msg_type: 0, data: { code: "4001", msg: "次数上限" } }), 200, /4001/],
   ["nested quota", event({ msg_type: 0, data: { msg: JSON.stringify({ status_code: 4001 }) } }), 200, /4001/],
   ["nested JSON quota", JSON.stringify({ data: { code: 4001 } }), 200, /4001/],
+  ["status quota", event({ data: { status: 4001 } }), 200, /4001/],
   ["SSE rate limit", event({ h: { c: 40014 } }), 200, /40014/],
   ["SSE error event", "event: error\ndata: failed\n\n", 200, /error/i],
   ["no events", "", 200, /empty|no note_id/i],

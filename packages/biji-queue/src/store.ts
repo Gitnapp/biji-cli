@@ -181,8 +181,8 @@ export interface AddJobResult {
 }
 
 // A partial failure with a note ID also protects an already-created note.
-const LIVE_BY_KEY = `SELECT * FROM jobs WHERE dedupe_key = ?
-  AND (status IN ('pending','running','done') OR (status='failed' AND result IS NOT NULL))
+const BLOCKS_RESUBMISSION = "(status IN ('pending','running','done') OR (status='failed' AND result IS NOT NULL))";
+const LIVE_BY_KEY = `SELECT * FROM jobs WHERE dedupe_key = ? AND ${BLOCKS_RESUBMISSION}
   ORDER BY created_at DESC, rowid DESC`;
 
 export function findLiveByDedupeKey(key: string): Job[] {
@@ -352,18 +352,23 @@ export function getJob(id: string): Job | null {
 
 export function requeueFailed(ids: string[], batch?: string): number {
   if (!ids.length) {
-    // A partial result already has a remote note. Only retry it by explicit ID.
+    // A partial result or a later submission might already have a remote note.
     return db().prepare(
-      "UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL " +
-      "WHERE status='failed' AND result IS NULL" + (batch !== undefined ? " AND batch_id=?" : ""),
+      `UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL
+       WHERE status='failed' AND result IS NULL
+       AND NOT EXISTS (SELECT 1 FROM jobs AS other
+         WHERE other.dedupe_key=jobs.dedupe_key AND ${BLOCKS_RESUBMISSION})` +
+      (batch !== undefined ? " AND batch_id=?" : ""),
     ).run(...(batch !== undefined ? [batch] : [])).changes as number;
   }
   const stmt = db().prepare(
     "UPDATE jobs SET status='pending', attempt=0, result=NULL, error=NULL, finished_at=NULL, started_at=NULL WHERE id=? AND status IN ('failed','canceled','done')",
   );
-  let n = 0;
-  for (const id of ids) n += stmt.run(id).changes as number;
-  return n;
+  return withQueueLock(() => {
+    let n = 0;
+    for (const id of ids) n += stmt.run(id).changes as number;
+    return n;
+  });
 }
 
 export function cancelJob(id: string): boolean {

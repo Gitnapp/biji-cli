@@ -20,7 +20,7 @@ function sandbox(t: TestContext) {
       return { pid: process.ppid, unref() {} };
     };
     const timeout = globalThis.setTimeout;
-    globalThis.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 600000 ? 100 : ms, ...args);
+    globalThis.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 600000 ? 100 : ms === 5000 ? 5 : ms, ...args);
     if (fs.existsSync("later")) Date.now = () => +new Date() + 16 * 60_000;
     globalThis.fetch = async (url, init) => {
       fs.appendFileSync("requests", init.method + " " + url + "\\n");
@@ -31,6 +31,10 @@ function sandbox(t: TestContext) {
       }
       const source = JSON.parse(init.body).attachments[0].url;
       if (source.endsWith("/quota")) return Response.json({ code: 4001 });
+      if (source.endsWith("/rate") && !fs.existsSync("backoff")) {
+        fs.writeFileSync("backoff", "");
+        return Response.json({ error: "too many requests" }, { status: 429 });
+      }
       if (source.endsWith("/missing")) return new Response("");
       const id = source.split("/").pop();
       const start = { msg_type: -1, data: { note_id: /^\\d+$/.test(id) ? id : "123" } };
@@ -236,4 +240,47 @@ test("manual pause survives separate CLI calls and prevents auto-start", (t) => 
   assert.match(ok("status"), /paused/i);
   ok("resume", "--no-daemon");
   assert.equal(json("status").counts.pending, 1);
+});
+
+test("HTTP 429 keeps its backoff and retry budget instead of pausing the queue", (t) => {
+  const { ok, json } = sandbox(t);
+  const { ids } = json("add", "https://example.test/rate", "--no-daemon");
+  assert.match(ok("worker", "--drain"), /RATE_LIMIT/);
+  const job = JSON.parse(ok("show", ids[0]));
+  assert.equal(job.attempt, 2);
+  assert.equal(job.status, "done");
+  assert.equal(json("status").pause, null);
+});
+
+test("bulk retry stays in its batch and respects jobs already resubmitted", (t) => {
+  const { ok, json } = sandbox(t);
+  const a = "https://example.test/a/missing", b = "https://example.test/b/missing";
+  const add = ["--max-attempts", "1", "--no-daemon", "--batch"];
+  json("add", a, ...add, "A");
+  json("add", b, ...add, "B");
+  ok("worker", "--drain");
+  assert.equal(json("status").counts.failed, 2);
+  const retry = ["retry", "--no-daemon", "--all-failed", "--batch"];
+  assert.equal(json(...retry, "A").requeued, 1);
+  assert.equal(json("status", "--batch", "B").counts.failed, 1);
+  assert.equal(json("add", b, "--no-daemon").enqueued, 1);
+  assert.equal(json(...retry, "B").requeued, 0);
+});
+
+test("queue export applies limits to new reads and protects empty existing targets", (t) => {
+  const { home, ok, run, json } = sandbox(t);
+  const urls = [1, 2, 3].map(n => "https://example.test/" + n);
+  ok("add", ...urls, "--batch", "sample", "--no-daemon");
+  ok("worker", "--drain");
+  const args = ["export", "--batch", "sample", "--out", "out", "--limit", "1"];
+  assert.equal(json(...args).counts.deferred, 2);
+  const second = json(...args);
+  assert.equal(second.counts.saved, 1);
+  assert.equal(second.counts.existing, 1);
+  const target = join(home, "out", "3.md");
+  writeFileSync(target, "");
+  const last = run(...args, "--json");
+  assert.equal(last.status, 1);
+  assert.equal(JSON.parse(last.stdout).counts.failed, 1);
+  assert.equal(readFileSync(target, "utf8"), "");
 });
