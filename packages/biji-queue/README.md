@@ -6,12 +6,12 @@ Internal workspace package (not published) — bundled into `@gitnapp/biji-cli`.
 Requires Node >=22.13 (uses the built-in `node:sqlite`, no native addons). State lives in `$XDG_CONFIG_HOME/get-biji/queue/` (`queue.db`, `worker.pid`, `worker.log`).
 
 ```ts
-import { addJob, ensureDaemon, counts, listJobs } from "@gitnapp/biji-queue";
+import { enqueueBatch, counts, getPause } from "@gitnapp/biji-queue";
 
-const r = addJob({ kind: "link", payload: { url: "https://example.com/post" } });
-if (r.deduped) console.log("already queued:", r.deduped.id);
-ensureDaemon();            // spawns `biji queue worker --daemon` if no worker is running
-console.log(counts());     // { pending, running, done, failed, canceled, total }
+const r = enqueueBatch("link", ["https://example.com/post"], { batch: "demo", daemon: false });
+console.log(r.enqueued, r.skipped, counts("demo"), getPause());
 ```
 
-Jobs are deduplicated by target (URL for `link`, file path for `upload`) against pending/running/done rows; pass `{ force: true }` to `addJob` to bypass. The worker runs jobs with bounded concurrency, retries up to `max_attempts`, and exits after an idle period. Run it in the foreground with `biji queue worker`.
+Submission deduplicates URLs and absolute file paths within one transaction. Pending, running and done rows block duplicates, as do failures with an assigned note ID. Explicit retries and `force: true` can create new notes.
+
+Run `biji queue worker --drain` to process eligible jobs in the foreground and exit when idle or paused. Quota error 4001 persists a global pause. Check `biji queue status` before using `biji queue resume`. A completed job stores metadata. Use `biji queue export --batch demo --out ./texts` to save original text separately.

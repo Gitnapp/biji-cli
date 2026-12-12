@@ -52,7 +52,7 @@ pnpm install --ignore-scripts --frozen-lockfile
 pnpm test              # 完整构建 + CLI mock 回归测试
 ```
 
-回归测试隔离认证存储，禁止真实网络请求；覆盖全文/摘要、文本/quiet/JSON、原文缺失、解析完成等待和导出 `--wait`。不需要登录或付费解析。
+回归测试使用临时队列、模拟接口和合成媒体文件，覆盖原文、摘要、上传、批处理、知识库翻页和导出。不需要登录或消耗解析额度。
 
 ### 单文件二进制
 
@@ -103,6 +103,8 @@ echo "笔记内容" | biji write
 
 biji search "关键词" -n 15                  # 关键词全文搜索
 biji get <prime_id>                          # 拉取并打印某条笔记
+biji get <note_id> --original --content-only # 原样输出已有原文或逐字稿
+biji get <note_id> --original --json         # 只读原文，带笔记 ID 和内容类型
 biji edit <id>                               # 用 $EDITOR 编辑
 biji rm <prime_id>                           # 删除笔记（进入最近删除）
 
@@ -133,7 +135,8 @@ biji link summary -p "用一句话概括" --topic <topic_id> <url>   # 自定义
 biji.com 的「知识库」对应 SDK 里的 topic 系统 —— 一组带 `root_dir` 的 topic。CLI 把 `note_id ↔ resource_id` 的映射封装好了，平时只需传 note_id。
 
 ```bash
-biji kb list                                                 # 列所有 topic（带 id_alias + 计数）
+biji kb list                                                 # 列出首批知识库
+biji kb list --all --json                                    # 自动翻页，结果在 c.list
 biji kb create "新知识库" -d "简介"                          # 新建知识库
 biji kb edit <topicIdAlias> -n "新名称" -d "新简介"          # 重命名 / 修改简介
 biji kb delete <topicIdAlias> -y                             # 删除知识库（需显式 -y）
@@ -152,6 +155,8 @@ biji kb remove <topicIdAlias> <noteId...>                    # 移出 KB（笔�
 biji kb move <fromAlias> <toAlias> <noteId...>               # 在 KB 之间搬运笔记
 ```
 
+按别名或数字 ID 定位知识库时会自动翻页，找到后立即停止。资源列表会继续处理只有子目录的页面，遇到重复停滞、接口错误或页数上限会报告失败。移动或移除多条资源时，任一项失败都会返回退出码 1，可以用 `--json` 检查各项结果。
+
 ### 音视频上传
 
 biji 的上传走 3 步：拿 OSS 预签名 → PUT 原始字节 → POST 触发 AI（ASR + 结构化笔记）。CLI 一条命令封装：
@@ -165,9 +170,11 @@ biji upload --kind video screen.mkv                          # 强制按视频�
 
 文件扩展名自动识别 audio/video。`--duration` 不传时默认 0，biji 服务端会自己探时长（但对短文件可能失败，建议显式传）。
 
+本地文件分块计算 MD5，随后从同一文件流式上传。空文件、异常时长、上传前发生变更的文件会报错。上传失败不会发起解析。
+
 ### 队列任务（后台批处理）
 
-队列只保存任务和笔记元数据（含生成笔记的 `content_length`），不返回正文，也没有解析任务的 `--wait` 命令。本次保持队列提交、查询及重试行为不变。
+入队时返回任务 ID。队列保存任务和笔记元数据（含生成笔记的 `content_length`），用 `queue export` 按批次另存原文。
 
 一次提交大量 URL，本地常驻 worker 异步跑，提交即返回不阻塞。worker 第一次 `queue add` 时自动 fork 后台进程，5 分钟空闲自动退出，SIGTERM 优雅停（先做完手头的）。
 
@@ -203,29 +210,50 @@ biji queue stop                           # SIGTERM 后台 worker
 biji queue show <id>                      # 单 job 完整 JSON
 ```
 
-容错行为（数字均在 [packages/biji-queue/src/worker.ts](packages/biji-queue/src/worker.ts)）：
-- 业务报错重试到 `--max-attempts`（默认 3），用尽后置 `failed`
-- rate-limit (`h.c=40014`) 触发指数退避（5s → 10s → 20s … 上限 **10 min**），同样消耗一次 attempt；预期会限速的场景调大 `--max-attempts`
-- 单个 job 总时长保护 **10 min**，超时算 retry-able 错误
-- worker 崩溃下次启动只会把「running 且 `started_at` 早于 15 分钟前」的重置为 pending，**不会**误杀正在另一 worker 跑的活 job
+#### 暂停、恢复与重试
 
-去重：
-- 默认按 `link:<url>` / `upload:<file>` key 完全匹配；同 key 且状态属 `pending|running|done` 的视为重复，自动跳过
-- `failed` / `canceled` 状态**不**视为重复，可以直接重新提交（也可以 `biji queue retry` 原地复活）
-- `--force` 跳过去重；URL 不做规范化（`?utm_source=…` 变体算不同 URL，要么手动清洗，要么用 `--force`）
+```bash
+biji queue pause
+biji queue status --batch reading-2026q2 --json
+biji queue resume --no-daemon
+biji queue worker --drain
+biji queue retry --all-failed --batch reading-2026q2
+```
+
+- 暂停影响同一队列的**所有批次**，已领取的任务继续完成。遇到次数上限 `4001` 会自动暂停，重启后仍有效。未分配笔记 ID 的受限任务回到待处理状态，不消耗本次尝试。确认额度恢复后执行 `biji queue resume`。
+- `--no-daemon` 只禁止此次操作启动新进程，已有进程仍可领取任务。`worker --drain` 在无任务可领且在途任务全部结束时退出。用 `status` 查看最终结果。
+- HTTP 429 和 `40014` 会按 5 秒、10 秒、20 秒逐次退避，最多等待 10 分钟。单任务默认最多尝试 3 次。任务超时（10 分钟）会中止请求并标记失败。发生中断且已拿到笔记 ID 时保留 ID，避免自动重复创建。
+- 每次启动会检查停留在运行状态超过 15 分钟的任务。有笔记 ID 的转为失败，供取回原文。其余回到待处理。
+- 按完整 URL 或入队时的绝对文件路径去重。待处理、运行中、已完成和已有笔记 ID 的失败任务都能阻止重复提交。`retry --all-failed` 跳过已有笔记 ID 或已重新提交的目标。按任务 ID 显式重试或 `--force` 可能重复建笔记。
+
+#### 按批次取回原文
+
+```bash
+biji queue export --batch reading-2026q2 --out ./texts --dry-run --json
+biji queue export --batch reading-2026q2 --out ./texts --limit 10
+biji queue export --batch reading-2026q2 --out ./texts --json
+```
+
+队列只存解析元数据。新版的 `done` 表示拿到了笔记 ID 和非空解析内容，原文需要另行取回。旧队列不会批量改写历史状态。用 `--dry-run` 在本地检查已有文件、待取回项和缺失 ID，不请求原文也不创建输出目录。
+
+导出按入队顺序读取已完成或失败任务的原文，每篇保存为 `<note_id>.md`。已有非空普通文件会跳过，空文件和符号链接会保留并报错。写入使用同目录临时文件和硬链接，目标文件系统需要支持硬链接。`--limit` 限制本次新增查询数，重复运行可以接着导出。遇到限流、额度或 HTTP 认证错误时，后续查询记为 `deferred`。
+
+`--json` 的 `counts` 和 `items` 分别给出汇总与明细。`saved` 只计算本次实际落盘的原文，`existing` 表示已有文件，`skipped` 包含等待、运行和已取消的任务。正式导出遇到 `missing_id` 或 `failed` 时退出码为 1。导出不会重新创建笔记，也不会改变原任务状态。
 
 ### 队列任务（MCP 端）
 
-MCP server 注册了 7 个工具，跟 CLI 共用同一个 `~/.config/get-biji/queue/queue.db` 和同一个 daemon —— Claude 在对话里一次扔 100 条 URL 进队，立刻返回，daemon 在后台跑完，Claude 不会被阻塞。daemon 跨 MCP/CLI 进程：MCP 触发 spawn 之后，关掉 Claude Desktop 也继续跑；之后 `biji queue status` / `biji queue list` 一样能查。
+MCP 的 9 个队列工具与 CLI 共用 SQLite 队列、暂停状态和后台进程。关闭 MCP 客户端后，已启动的后台进程会继续工作。
 
 | 工具 | 入参 | 说明 |
 |---|---|---|
 | `queue_add` | `urls[]`, `topic_alias?`, `prompt?`, `batch?`, `max_attempts?`, `force?` | 入队链接 jobs，立即返回 ids；自动 spawn worker |
 | `queue_upload` | `files[]`, `topic_alias?`, `prompt?`, `kind?`, `batch?`, `max_attempts?`, `force?` | 入队本地音视频 jobs |
-| `queue_status` | — | 返回 worker 存活 + 各状态计数 + log 路径 |
+| `queue_status` | `batch?` | 后台进程、暂停原因、各状态计数和日志路径 |
+| `queue_pause` | — | 暂停领取新任务，等待在途任务完成 |
+| `queue_resume` | `start_worker?` | 恢复所有批次，默认按需启动后台进程 |
 | `queue_list` | `status?`, `limit?`, `batch?` | 列 jobs（默认 limit=20） |
 | `queue_show` | `id` | 单 job 完整 JSON |
-| `queue_retry` | `ids?` 或 `all_failed: true` | 重新入队 failed |
+| `queue_retry` | `ids` 或 `all_failed: true` 配合可选 `batch` | 重试指定任务或批次内可重试的失败项 |
 | `queue_cancel` | `ids[]` | 取消 pending |
 
 ### 导出笔记
@@ -264,7 +292,7 @@ REPL 内：`/quit` 退出，`/reset` 清空上下文（重置 parent_id）。
 
 ## MCP server 用法
 
-`biji mcp` 启动 stdio MCP server，注册了 ~100 个工具（笔记 / 标签 / topics / 知识库 / Yoda chat / AI 写作 / 媒体上传 / 导出 / Canvas + 7 个 queue 工具）。
+`biji mcp` 启动 stdio MCP server，提供笔记、标签、知识库、Yoda chat、AI 写作、媒体上传、导出、Canvas 和队列工具。
 
 ### 一键接入（推荐）
 
@@ -340,7 +368,7 @@ MCP 客户端配置里把 `command` 写成 `docker`、`args` 写成上面那串�
 
 只发布 `@gitnapp/biji-cli`（npm 用户 `gitnapp` 的个人 scope；不带 scope 的 `biji-cli` 已被他人占用）。它没有任何 `dependencies`：`prepublishOnly` 会先 `tsc --noEmit` 类型检查，再用 esbuild 把 CLI、MCP server、SDK、队列以及 commander / MCP SDK / zod 全部打进 `dist/biji.js`，tarball 里只有这个文件 + README + LICENSE。其余 workspace 包都是 `private`。
 
-- **Node 版本**：队列用内置 `node:sqlite`，要求 **Node ≥22.13**。更老的 Node 上 `biji mcp` 仍能启动，只有 7 个 queue 工具不可用（见 `packages/biji-queue/src/store.ts` 的惰性加载）。
+- 队列使用内置 `node:sqlite`，要求 **Node ≥22.13**。
 - **2FA**：npm 要求发布时通过双重验证，需在交互式终端里执行（按提示在浏览器确认，或加 `--otp=<code>`）。
 
 ```bash

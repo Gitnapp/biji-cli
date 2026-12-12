@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { resolve } from "node:path";
 import { dbPath } from "./paths.js";
 import type { Job, JobKind, JobPayload, JobResult, JobStatus, LinkPayload, UploadPayload } from "./types.js";
 
@@ -45,13 +46,40 @@ function transaction<T>(d: DatabaseSync, fn: () => T): T {
   }
 }
 
+/** Serialize short, synchronous operations shared by local queue processes. */
+export function withQueueLock<T>(fn: () => T): T {
+  return transaction(db(), fn);
+}
+
 export function db(): DatabaseSync {
   if (_db) return _db;
   const { DatabaseSync } = loadDriver();
-  _db = new DatabaseSync(dbPath());
-  _db.exec("PRAGMA journal_mode = WAL");
-  _db.exec("PRAGMA busy_timeout = 5000");
-  _db.exec(`
+  const d = new DatabaseSync(dbPath());
+  try {
+    initialize(d);
+  } catch (err) {
+    d.close();
+    throw err;
+  }
+  _db = d;
+  return d;
+}
+
+function initialize(d: DatabaseSync): void {
+  d.exec("PRAGMA busy_timeout = 5000");
+  // Two first-time openers can both hold a read lock. SQLite may skip its
+  // busy handler when upgrading to WAL to avoid deadlock. Retry only that step.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      d.exec("PRAGMA journal_mode = WAL");
+      break;
+    } catch (err) {
+      const busy = (err as { errcode?: number }).errcode === 5 || (err as Error).message === "database is locked";
+      if (!busy || attempt >= 5) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** attempt);
+    }
+  }
+  d.exec(`
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
       kind TEXT NOT NULL,
@@ -64,13 +92,18 @@ export function db(): DatabaseSync {
       batch_id TEXT,
       created_at INTEGER NOT NULL,
       started_at INTEGER,
-      finished_at INTEGER
+      finished_at INTEGER,
+      dedupe_key TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_status_created ON jobs(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_batch ON jobs(batch_id);
+    CREATE TABLE IF NOT EXISTS queue_pause (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      reason TEXT NOT NULL,
+      paused_at INTEGER NOT NULL
+    );
   `);
-  migrate(_db);
-  return _db;
+  migrate(d);
 }
 
 /**
@@ -80,17 +113,18 @@ export function db(): DatabaseSync {
  */
 export function dedupeKey(kind: JobKind, payload: JobPayload): string {
   if (kind === "link") return `link:${(payload as LinkPayload).url}`;
-  if (kind === "upload") return `upload:${(payload as UploadPayload).file}`;
+  if (kind === "upload") return `upload:${resolve((payload as UploadPayload).file)}`;
   return `${kind}:${JSON.stringify(payload)}`;
 }
 
 function migrate(d: DatabaseSync): void {
   const cols = d.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === "dedupe_key")) {
-    d.exec("ALTER TABLE jobs ADD COLUMN dedupe_key TEXT");
-    const rows = d.prepare("SELECT id, kind, payload FROM jobs").all() as Array<{ id: string; kind: string; payload: string }>;
-    const upd = d.prepare("UPDATE jobs SET dedupe_key = ? WHERE id = ?");
     transaction(d, () => {
+      if (d.prepare("PRAGMA table_info(jobs)").all().some(c => c.name === "dedupe_key")) return;
+      d.exec("ALTER TABLE jobs ADD COLUMN dedupe_key TEXT");
+      const rows = d.prepare("SELECT id, kind, payload FROM jobs").all() as Array<{ id: string; kind: string; payload: string }>;
+      const upd = d.prepare("UPDATE jobs SET dedupe_key = ? WHERE id = ?");
       for (const r of rows) {
         try {
           const p = JSON.parse(r.payload) as JobPayload;
@@ -146,48 +180,67 @@ export interface AddJobResult {
   deduped?: Job;
 }
 
-/**
- * Find live (non-terminal) jobs with the same dedupe key. "Live" here means
- * pending / running / done — `done` is included so we don't create a second
- * note for the same target. Failed and canceled jobs do NOT block re-submission.
- */
+// A partial failure with a note ID also protects an already-created note.
+const BLOCKS_RESUBMISSION = "(status IN ('pending','running','done') OR (status='failed' AND result IS NOT NULL))";
+const LIVE_BY_KEY = `SELECT * FROM jobs WHERE dedupe_key = ? AND ${BLOCKS_RESUBMISSION}
+  ORDER BY created_at DESC, rowid DESC`;
+
 export function findLiveByDedupeKey(key: string): Job[] {
-  const rows = db().prepare(
-    "SELECT * FROM jobs WHERE dedupe_key = ? AND status IN ('pending','running','done') ORDER BY created_at DESC",
-  ).all(key) as Array<Record<string, unknown>>;
-  return rows.map(rowToJob);
+  return db().prepare(LIVE_BY_KEY).all(key).map(rowToJob);
 }
 
 export function addJob(input: AddJobInput, opts: AddJobOptions = {}): AddJobResult {
-  const key = dedupeKey(input.kind, input.payload);
-  if (!opts.force) {
-    const existing = findLiveByDedupeKey(key);
-    if (existing.length > 0) return { deduped: existing[0] };
-  }
-  const id = genId();
-  db().prepare(
-    "INSERT INTO jobs (id, kind, payload, status, attempt, max_attempts, batch_id, created_at, dedupe_key) VALUES (?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
-  ).run(
-    id,
-    input.kind,
-    JSON.stringify(input.payload),
-    input.max_attempts ?? 3,
-    input.batch_id ?? null,
-    Date.now(),
-    key,
-  );
-  return { id };
+  return addJobs([input], opts)[0];
 }
 
-/**
- * Atomically claim the next pending job. SELECT + UPDATE happens in a single
- * SQLite transaction so concurrent workers cannot race on the same row.
- */
+/** A write lock covers both lookup and insert, including across CLI/MCP processes. */
+export function addJobs(inputs: AddJobInput[], opts: AddJobOptions = {}): AddJobResult[] {
+  if (!inputs.length) return [];
+  const d = db();
+  const find = d.prepare(`${LIVE_BY_KEY} LIMIT 1`);
+  const insert = d.prepare(
+    "INSERT INTO jobs (id, kind, payload, status, attempt, max_attempts, batch_id, created_at, dedupe_key) VALUES (?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
+  );
+  return transaction(d, () => inputs.map(input => {
+    const attempts = input.max_attempts ?? 3;
+    if (!Number.isSafeInteger(attempts) || attempts < 1) throw new Error("max attempts must be a positive integer");
+    const payload = input.kind === "upload"
+      ? { ...input.payload, file: resolve((input.payload as UploadPayload).file) }
+      : input.payload;
+    const key = dedupeKey(input.kind, payload);
+    const existing = !opts.force && find.get(key);
+    if (existing) return { deduped: rowToJob(existing) };
+    const id = genId();
+    insert.run(id, input.kind, JSON.stringify(payload), attempts, input.batch_id ?? null, Date.now(), key);
+    return { id };
+  }));
+}
+
+export interface QueuePause {
+  reason: "manual" | "quota";
+  paused_at: number;
+}
+
+export function getPause(): QueuePause | null {
+  const row = db().prepare("SELECT reason, paused_at FROM queue_pause WHERE id=1").get();
+  return row ? { reason: row.reason as QueuePause["reason"], paused_at: row.paused_at as number } : null;
+}
+
+export function pauseQueue(reason: QueuePause["reason"] = "manual"): void {
+  db().prepare("INSERT OR IGNORE INTO queue_pause (id, reason, paused_at) VALUES (1, ?, ?)").run(reason, Date.now());
+}
+
+export function resumeQueue(): void {
+  db().exec("DELETE FROM queue_pause WHERE id=1");
+}
+
+/** Check the global pause and claim the next job in the same write transaction. */
 export function claimNext(): Job | null {
   const d = db();
   return transaction(d, (): Job | null => {
+    if (getPause()) return null;
     const row = d.prepare(
-      "SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at ASC LIMIT 1",
+      "SELECT id FROM jobs WHERE status = 'pending' ORDER BY created_at, rowid LIMIT 1",
     ).get() as { id?: string } | undefined;
     if (!row?.id) return null;
     d.prepare(
@@ -198,36 +251,58 @@ export function claimNext(): Job | null {
   });
 }
 
+/** A worker can die after the remote write but before the summary finishes. */
+export function checkpointNote(id: string, noteId: string): void {
+  db().prepare("UPDATE jobs SET result=? WHERE id=? AND status='running'").run(JSON.stringify({ note_id: noteId }), id);
+}
+
 export function finishJob(id: string, result: JobResult): void {
   db().prepare(
     "UPDATE jobs SET status='done', result=?, error=NULL, finished_at=? WHERE id=?",
   ).run(JSON.stringify(result), Date.now(), id);
 }
 
-export function failJob(id: string, error: string, retry: boolean): void {
+export function failJob(id: string, error: string, retry: boolean, noteId?: string): void {
   if (retry) {
     db().prepare(
       "UPDATE jobs SET status='pending', error=?, started_at=NULL WHERE id=?",
     ).run(error, id);
   } else {
     db().prepare(
-      "UPDATE jobs SET status='failed', error=?, finished_at=? WHERE id=?",
-    ).run(error, Date.now(), id);
+      "UPDATE jobs SET status='failed', error=?, result=?, finished_at=? WHERE id=?",
+    ).run(error, noteId ? JSON.stringify({ note_id: noteId }) : null, Date.now(), id);
   }
+}
+
+/** Stop future claims atomically with returning an unaccepted request to pending. */
+export function pauseForQuota(id: string, error: string, noteId?: string): void {
+  const d = db();
+  transaction(d, () => {
+    pauseQueue("quota");
+    if (noteId) return failJob(id, error, false, noteId);
+    d.prepare(
+      "UPDATE jobs SET status='pending', attempt=attempt-1, started_at=NULL, error=? WHERE id=? AND status='running'",
+    ).run(error, id);
+  });
 }
 
 /**
  * Worker startup recovery: jobs whose `started_at` is older than
  * `stuckThresholdMs` are considered abandoned (previous worker crashed mid-run)
- * and returned to 'pending'. The threshold avoids misclassifying a job that's
+ * and returned to 'pending' unless a note was already created. The threshold avoids misclassifying a job that's
  * genuinely still in-flight on a sibling worker. Jobs without a `started_at`
  * (legacy rows) are always reset.
  */
 export function resetStuckRunning(stuckThresholdMs: number): number {
   const cutoff = Date.now() - stuckThresholdMs;
   return db().prepare(
-    "UPDATE jobs SET status='pending', started_at=NULL WHERE status='running' AND (started_at IS NULL OR started_at < ?)",
-  ).run(cutoff).changes as number;
+    `UPDATE jobs SET
+       status=CASE WHEN result IS NULL THEN 'pending' ELSE 'failed' END,
+       started_at=CASE WHEN result IS NULL THEN NULL ELSE started_at END,
+       finished_at=CASE WHEN result IS NULL THEN NULL ELSE ? END,
+       error=CASE WHEN result IS NULL THEN error ELSE 'Worker interrupted after note creation; recover with get --original' END
+     WHERE status='running' AND (started_at IS NULL OR started_at < ?)`,
+  ).run(Date.now(), cutoff).changes as number;
 }
 
 export interface CountsByStatus {
@@ -239,8 +314,9 @@ export interface CountsByStatus {
   total: number;
 }
 
-export function counts(): CountsByStatus {
-  const rows = db().prepare("SELECT status, COUNT(*) as n FROM jobs GROUP BY status").all() as Array<{ status: string; n: number }>;
+export function counts(batch?: string): CountsByStatus {
+  const sql = "SELECT status, COUNT(*) as n FROM jobs" + (batch ? " WHERE batch_id=?" : "") + " GROUP BY status";
+  const rows = db().prepare(sql).all(...(batch ? [batch] : [])) as Array<{ status: string; n: number }>;
   const out: CountsByStatus = { pending: 0, running: 0, done: 0, failed: 0, canceled: 0, total: 0 };
   for (const r of rows) {
     if (r.status === "pending" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "canceled") {
@@ -255,6 +331,7 @@ export interface ListFilter {
   status?: JobStatus;
   limit?: number;
   batch_id?: string;
+  oldest_first?: boolean;
 }
 
 export function listJobs(filter: ListFilter = {}): Job[] {
@@ -262,7 +339,7 @@ export function listJobs(filter: ListFilter = {}): Job[] {
   const args: Array<string | number> = [];
   if (filter.status) { sql += " AND status = ?"; args.push(filter.status); }
   if (filter.batch_id) { sql += " AND batch_id = ?"; args.push(filter.batch_id); }
-  sql += " ORDER BY created_at DESC LIMIT ?";
+  sql += filter.oldest_first ? " ORDER BY created_at, rowid LIMIT ?" : " ORDER BY created_at DESC, rowid DESC LIMIT ?";
   args.push(filter.limit ?? 50);
   const rows = db().prepare(sql).all(...args) as Array<Record<string, unknown>>;
   return rows.map(rowToJob);
@@ -273,18 +350,25 @@ export function getJob(id: string): Job | null {
   return row ? rowToJob(row) : null;
 }
 
-export function requeueFailed(ids: string[]): number {
+export function requeueFailed(ids: string[], batch?: string): number {
   if (!ids.length) {
+    // A partial result or a later submission might already have a remote note.
     return db().prepare(
-      "UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL WHERE status='failed'",
-    ).run().changes as number;
+      `UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL
+       WHERE status='failed' AND result IS NULL
+       AND NOT EXISTS (SELECT 1 FROM jobs AS other
+         WHERE other.dedupe_key=jobs.dedupe_key AND ${BLOCKS_RESUBMISSION})` +
+      (batch !== undefined ? " AND batch_id=?" : ""),
+    ).run(...(batch !== undefined ? [batch] : [])).changes as number;
   }
   const stmt = db().prepare(
-    "UPDATE jobs SET status='pending', attempt=0, error=NULL, finished_at=NULL, started_at=NULL WHERE id=? AND status IN ('failed','canceled','done')",
+    "UPDATE jobs SET status='pending', attempt=0, result=NULL, error=NULL, finished_at=NULL, started_at=NULL WHERE id=? AND status IN ('failed','canceled','done')",
   );
-  let n = 0;
-  for (const id of ids) n += stmt.run(id).changes as number;
-  return n;
+  return withQueueLock(() => {
+    let n = 0;
+    for (const id of ids) n += stmt.run(id).changes as number;
+    return n;
+  });
 }
 
 export function cancelJob(id: string): boolean {

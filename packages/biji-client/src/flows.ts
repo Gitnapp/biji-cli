@@ -14,28 +14,65 @@ import {
   type LocalMediaKind,
   type LocalMediaTokenResponse,
 } from "./api.js";
-import { LEGACY_API, request, type SseOptions } from "./client.js";
+import { checkApiResponse, LEGACY_API, request, type SseOptions } from "./client.js";
 import { markdownToTipTap } from "./markdown.js";
-import type { BijiResp, NoteSummary } from "./types.js";
+import type { BijiResp, KbTopic, NoteSummary } from "./types.js";
 
 // ──────────────────── Knowledge Base ────────────────────
 
-export async function resolveKbTopic(
-  aliasOrId: string,
-): Promise<{ topic_id: string; topic_directory_id: string; name: string; description: string }> {
-  const res = await listKbManagedTopics(1, 50);
-  const list = res?.c?.list;
-  const t = list?.find((x) => x.id_alias === aliasOrId || String(x.id) === aliasOrId);
-  if (!t) {
-    const known = list?.map((x) => `${x.id_alias} (${x.name})`).join(", ") ?? "(none)";
-    throw new Error(`KB topic not found: ${aliasOrId}\nAvailable: ${known}`);
+function hasNext(value: unknown): boolean {
+  if (value === true || value === 1 || value === "1") return true;
+  if (value == null || value === false || value === 0 || value === "0") return false;
+  throw new Error("Unrecognized KB pagination flag");
+}
+
+async function* managedTopicPages(signal?: AbortSignal) {
+  const seen = new Set<string>();
+  const size = 50;
+  for (let page = 1; page <= 500; page++) {
+    const res = await listKbManagedTopics(page, size, 0, signal);
+    checkApiResponse(res);
+    const data = res?.c;
+    if (!data || typeof data !== "object" || (!("list" in data) && data.count !== 0)
+      || (data.list != null && !Array.isArray(data.list))) throw new Error("Invalid KB topic list");
+    const list = data.list ?? [];
+    const fresh: KbTopic[] = [];
+    for (const topic of list) {
+      if (topic?.id == null || !topic.id_alias) throw new Error("Invalid KB topic identifier");
+      const id = String(topic.id);
+      if (!seen.has(id)) { seen.add(id); fresh.push(topic); }
+    }
+    const more = data.has_more != null ? hasNext(data.has_more)
+      : data.count != null ? seen.size < data.count : list.length === size;
+    if (!fresh.length && (more || list.length)) throw new Error(`KB topic pagination stalled on page ${page}`);
+    yield fresh;
+    if (!more) return;
   }
-  return {
-    topic_id: String(t.id),
-    topic_directory_id: String(t.root_dir?.id ?? ""),
-    name: t.name,
-    description: t.description ?? "",
-  };
+  throw new Error("KB topic page limit reached before completion");
+}
+
+export async function listAllKbManagedTopics() {
+  const list: KbTopic[] = [];
+  let pages = 0;
+  for await (const topics of managedTopicPages()) {
+    pages++;
+    list.push(...topics);
+  }
+  return { c: { list, count: list.length, has_more: false }, pages_fetched: pages };
+}
+
+export async function resolveKbTopic(aliasOrId: string, signal?: AbortSignal) {
+  for await (const topics of managedTopicPages(signal)) {
+    const t = topics.find(x => x.id_alias === aliasOrId || String(x.id) === aliasOrId);
+    if (t) return {
+      topic_id: String(t.id),
+      id_alias: t.id_alias,
+      topic_directory_id: String(t.root_dir?.id ?? ""),
+      name: t.name,
+      description: t.description ?? "",
+    };
+  }
+  throw new Error(`KB topic not found: ${aliasOrId}. Run biji kb list --all.`);
 }
 
 export interface KbDirectoryEntry {
@@ -81,79 +118,71 @@ export interface ListAllKbResourcesResult {
   total: number;
 }
 
-/**
- * Fetch every page of resources inside a KB topic directory, optionally
- * walking nested subdirectories recursively.
- */
+async function* resourcePages(alias: string, dir: string | number, options: ListAllKbResourcesOptions = {}) {
+  const maxPages = options.maxPages ?? 500;
+  if (!Number.isSafeInteger(maxPages) || maxPages < 1) throw new Error("maxPages must be a positive integer");
+  const seen = new Set<string>();
+  const dirs = new Set<string>();
+  for (let page = 1; page <= maxPages; page++) {
+    const res = await listKbTopicResources(alias, dir, { page, sort: options.sort, resourceType: options.resourceType });
+    checkApiResponse(res);
+    const data = res?.c as {
+      resources?: KbResourceEntry[] | null;
+      directories?: KbDirectoryEntry[] | null;
+      has_next?: unknown;
+    } | undefined;
+    if (!data || typeof data !== "object" || !("resources" in data || "directories" in data || "has_next" in data)
+      || !Array.isArray(data.resources ?? []) || !Array.isArray(data.directories ?? [])) {
+      throw new Error(`Invalid KB resource page ${page} for directory ${dir}`);
+    }
+    const items = (data.resources ?? []).filter(item => {
+      if (item.id == null) return true;
+      const id = String(item.id);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    const subdirs = (data.directories ?? []).filter(sub => {
+      if (sub?.id == null || !String(sub.id) || dirs.has(String(sub.id))) return false;
+      dirs.add(String(sub.id));
+      return true;
+    });
+    const more = hasNext(data.has_next);
+    if (more && !items.length && !subdirs.length) throw new Error(`KB pagination stalled in directory ${dir} on page ${page}`);
+    yield { items, subdirs };
+    if (!more) return;
+  }
+  throw new Error(`KB page limit reached in directory ${dir} before completion`);
+}
+
 export async function listAllKbTopicResources(
   topicIdAlias: string,
   directoryId: number | string,
   options: ListAllKbResourcesOptions = {},
 ): Promise<ListAllKbResourcesResult> {
-  const maxPages = options.maxPages ?? 500;
   const resources: KbResourceEntry[] = [];
   const directories: KbDirectoryEntry[] = [];
-  const visitedDirs = new Set<string>();
-  const seenDirIds = new Set<string>();
-  const queue: string[] = [String(directoryId)];
+  const seen = new Set([String(directoryId)]);
+  const queue = [String(directoryId)];
   let pagesFetched = 0;
-
-  while (queue.length > 0) {
-    const currentDir = queue.shift()!;
-    if (visitedDirs.has(currentDir)) continue;
-    visitedDirs.add(currentDir);
-
-    let page = 1;
-    while (page <= maxPages) {
-      const res = await listKbTopicResources(topicIdAlias, currentDir, {
-        page,
-        sort: options.sort,
-        resourceType: options.resourceType,
-      });
-      pagesFetched += 1;
-      const data = (
-        res as {
-          c?: {
-            resources?: KbResourceEntry[] | null;
-            directories?: KbDirectoryEntry[] | null;
-            has_next?: number | boolean;
-          };
-        }
-      )?.c;
-      const items = Array.isArray(data?.resources) ? data.resources : [];
+  // The iterator sees newly enqueued children without shifting the whole array.
+  for (const dir of queue) {
+    for await (const { items, subdirs } of resourcePages(topicIdAlias, dir, options)) {
+      pagesFetched++;
       resources.push(...items);
-
-      const subdirs = Array.isArray(data?.directories) ? data.directories : [];
-      for (const dir of subdirs) {
-        const subId = dir?.id !== undefined && dir?.id !== null ? String(dir.id) : "";
-        if (!subId) continue;
-        if (!seenDirIds.has(subId)) {
-          seenDirIds.add(subId);
-          directories.push(dir);
-        }
-        if (options.recursive && !visitedDirs.has(subId)) {
-          queue.push(subId);
-        }
+      for (const child of subdirs) {
+        const id = String(child.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        directories.push(child);
+        if (options.recursive) queue.push(id);
       }
-
-      if (!data?.has_next || items.length === 0) break;
-      page += 1;
     }
   }
-
-  return {
-    resources,
-    directories,
-    pages_fetched: pagesFetched,
-    total: resources.length,
-  };
+  return { resources, directories, pages_fetched: pagesFetched, total: resources.length };
 }
 
-/**
- * Map note_ids → resource_ids inside a topic. Resource IDs are the per-topic
- * binding ids that removeResourceFromTopic/moveResourceToTopic require;
- * users normally only know note_ids.
- */
+/** Resolve the same note IDs printed by kb resources to their per-topic binding IDs. */
 export async function resolveNoteIdsToResourceIds(
   topicIdAlias: string,
   directoryId: number | string,
@@ -161,20 +190,18 @@ export async function resolveNoteIdsToResourceIds(
 ): Promise<Map<string, number>> {
   const map = new Map<string, number>();
   const want = new Set(noteIds);
-  let page = 1;
-  while (want.size > 0) {
-    const res = await listKbTopicResources(topicIdAlias, directoryId, { page });
-    const data = (res as { c?: { resources?: Array<{ id: number; resource_note_meta_data?: { id?: string } }>; has_next?: number } }).c;
-    const items = data?.resources ?? [];
+  if (!want.size) return map;
+  for await (const { items } of resourcePages(topicIdAlias, directoryId)) {
     for (const r of items) {
-      const nid = r.resource_note_meta_data?.id;
-      if (nid && want.has(nid)) {
-        map.set(nid, r.id);
-        want.delete(nid);
-      }
+      const meta = r.resource_note_meta_data;
+      const id = String(meta?.note_id || meta?.id || "");
+      if (!id || !want.has(id)) continue;
+      const resourceId = Number(r.id);
+      if (!Number.isSafeInteger(resourceId) || resourceId < 1) throw new Error(`Invalid resource ID for note ${id}`);
+      map.set(id, resourceId);
+      want.delete(id);
     }
-    if (!data?.has_next || items.length === 0) break;
-    page += 1;
+    if (!want.size) break;
   }
   return map;
 }
@@ -231,6 +258,8 @@ export async function analyzeLink(url: string, options: AnalyzeLinkOptions = {})
     prompt: options.prompt,
     topic_id: options.topic_id,
     topic_directory_id: options.topic_directory_id,
+    signal: options.signal,
+    onNoteId: options.onNoteId,
     onChunk: options.onChunk,
   };
   const sse = await aiAnalyzeLink(url, sdkOptions);
@@ -246,10 +275,9 @@ export async function analyzeLink(url: string, options: AnalyzeLinkOptions = {})
 
 // ──────────────────── Local Media Upload ────────────────────
 
-const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac", ".opus", ".webm"]);
 const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"]);
 
-export interface UploadLocalMediaOptions {
+export interface UploadLocalMediaOptions extends SseOptions {
   /** Force the media kind. Auto-detected from file extension otherwise. */
   kind?: LocalMediaKind;
   /** Override duration in milliseconds. If omitted, defaults to 0 and biji will probe it server-side. */
@@ -259,7 +287,6 @@ export interface UploadLocalMediaOptions {
   topic_directory_id?: string;
   /** "custom" (default) lets biji infer; some flows use named template ids. */
   prompt_template_id?: string;
-  onChunk?: (text: string) => void;
 }
 
 export interface UploadLocalMediaResult {
@@ -271,44 +298,68 @@ export interface UploadLocalMediaResult {
   kind: LocalMediaKind;
 }
 
+async function prepareMedia(
+  abs: string, kind: LocalMediaKind, type: string, opts: UploadLocalMediaOptions,
+): Promise<LocalMediaTokenResponse> {
+  // Reuse one descriptor for both passes. The signed upload needs the digest
+  // before sending any bytes, including when the server has already seen it.
+  const file = await fs.promises.open(abs, "r");
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || !stat.size) throw new Error(`Empty or invalid media file: ${abs}`);
+    const hash = createHash("md5");
+    const buffer = Buffer.allocUnsafe(Math.min(stat.size, 512 * 1024));
+    for (let offset = 0; offset < stat.size;) {
+      opts.signal?.throwIfAborted();
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, stat.size - offset), offset);
+      if (!bytesRead) throw new Error("Media file changed while hashing");
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    opts.signal?.throwIfAborted();
+    const getToken = kind === "video" ? getLocalVideoUploadToken : getLocalAudioUploadToken;
+    const response = await getToken({
+      duration_ms: opts.duration_ms ?? 0, local_name: path.basename(abs),
+      md5: hash.digest("base64"), size_byte: stat.size, type,
+    }, opts.signal);
+    checkApiResponse(response);
+    const token = response.c;
+    if (!token?.token_info) throw new Error("Failed to obtain upload token");
+    const current = await file.stat();
+    if (current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) {
+      throw new Error("Media file changed before upload");
+    }
+    if (!token.is_uploaded) {
+      await uploadMediaToOss(token.token_info, { file, size: stat.size }, opts.signal);
+    }
+    return token;
+  } finally {
+    await file.close();
+  }
+}
+
 export async function uploadLocalMedia(
   filePath: string,
   opts: UploadLocalMediaOptions = {},
 ): Promise<UploadLocalMediaResult> {
   const abs = path.resolve(filePath);
-  if (!fs.existsSync(abs)) throw new Error(`file not found: ${abs}`);
-  const buf = fs.readFileSync(abs);
+  opts.signal?.throwIfAborted();
+  if (opts.duration_ms !== undefined && (!Number.isSafeInteger(opts.duration_ms) || opts.duration_ms < 0)) {
+    throw new Error("Duration must be a non-negative integer in milliseconds");
+  }
   const ext = path.extname(abs).toLowerCase();
-  const baseName = path.basename(abs);
-  const kind: LocalMediaKind =
-    opts.kind ?? (VIDEO_EXT.has(ext) ? "video" : AUDIO_EXT.has(ext) ? "audio" : "audio");
-  const md5 = createHash("md5").update(buf).digest("base64");
-  const type = ext.startsWith(".") ? ext.slice(1) : ext || (kind === "video" ? "mp4" : "mp3");
-
-  const tokenReq = {
-    duration_ms: opts.duration_ms ?? 0,
-    local_name: baseName,
-    md5,
-    size_byte: buf.byteLength,
-    type,
-  };
-
-  const tokenResp =
-    kind === "video" ? await getLocalVideoUploadToken(tokenReq) : await getLocalAudioUploadToken(tokenReq);
-  const token: LocalMediaTokenResponse | undefined = tokenResp.c;
-  if (!token?.token_info) {
-    throw new Error(`failed to obtain upload token: ${JSON.stringify(tokenResp).slice(0, 300)}`);
-  }
-
-  if (!token.is_uploaded) {
-    await uploadMediaToOss(token.token_info, buf);
-  }
+  const kind = opts.kind ?? (VIDEO_EXT.has(ext) ? "video" : "audio");
+  const type = ext.slice(1) || (kind === "video" ? "mp4" : "mp3");
+  const token = await prepareMedia(abs, kind, type, opts);
+  opts.signal?.throwIfAborted();
 
   const sseOpts = {
     prompt: opts.prompt,
     topic_id: opts.topic_id,
     topic_directory_id: opts.topic_directory_id,
     prompt_template_id: opts.prompt_template_id,
+    signal: opts.signal,
+    onNoteId: opts.onNoteId,
     onChunk: opts.onChunk,
   };
 

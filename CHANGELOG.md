@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- Read existing originals with `biji get <id> --original`. Use `queue export --batch <name> --out <dir>` for resumable Markdown exports. Preview offline with `--dry-run`.
+- Queue jobs require a note ID and nonblank parsed content. HTTP and API errors now fail explicitly. The worker saves note IDs as soon as they arrive and aborts timed-out requests. Check for an existing note before retrying an interrupted job.
+- The usage limit (4001) pauses all batches, including after a restart. Restore processing with `queue resume`. HTTP 429 and 40014 keep exponential backoff. CLI and MCP share pause state, batch filters and duplicate protection.
+- Submit batches in one transaction, resolve upload paths at submission and serialize worker startup. A failed job with a note ID now blocks duplicate submission and bulk retry. Explicit job retries or `--force` can still create another note.
+- Stream media uploads with bounded buffers. Load the MCP server only for `biji mcp`.
+- `kb list --all` and topic lookup now traverse pages. Resource listing handles directory-only pages and reports pagination errors. KB moves and removals validate binding IDs and return exit code 1 on partial failure.
+
 ## 0.4.0
 
 Added full KB topic management and multi-page/recursive listing to the CLI, and fixed SDK lazy auth loading and `OPEN_API` web request headers:

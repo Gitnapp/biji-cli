@@ -1,4 +1,4 @@
-import { analyzeLink, resolveKbTopic, uploadLocalMedia } from "@gitnapp/biji-client";
+import { analyzeLink, BijiApiError, noteIdOf, resolveKbTopic, uploadLocalMedia, type SseOptions } from "@gitnapp/biji-client";
 import type { JobResult, LinkPayload, UploadPayload } from "./types.js";
 
 /**
@@ -8,34 +8,42 @@ import type { JobResult, LinkPayload, UploadPayload } from "./types.js";
  */
 const kbTopicCache = new Map<string, { topic_id: string; topic_directory_id: string }>();
 
-async function cachedKbTopic(alias?: string): Promise<{ topic_id?: string; topic_directory_id?: string }> {
+async function cachedKbTopic(alias?: string, signal?: AbortSignal): Promise<{ topic_id?: string; topic_directory_id?: string }> {
   if (!alias) return {};
   const hit = kbTopicCache.get(alias);
   if (hit) return hit;
-  const meta = await resolveKbTopic(alias);
+  const meta = await resolveKbTopic(alias, signal);
   const resolved = { topic_id: meta.topic_id, topic_directory_id: meta.topic_directory_id };
   kbTopicCache.set(alias, resolved);
   return resolved;
 }
 
-export async function runLinkJob(payload: LinkPayload): Promise<JobResult> {
-  const meta = await cachedKbTopic(payload.topic_alias);
+function completedParse(result: { note_id?: string; content: string }) {
+  const id = noteIdOf(result.note_id);
+  if (!id) throw new BijiApiError("Parse returned no note_id");
+  if (!result.content?.trim()) throw new BijiApiError("Parse returned empty content", undefined, id);
+  return { note_id: id, content_length: result.content.length };
+}
+
+export async function runLinkJob(payload: LinkPayload, opts: SseOptions = {}): Promise<JobResult> {
+  const meta = await cachedKbTopic(payload.topic_alias, opts.signal);
   const result = await analyzeLink(payload.url, {
+    ...opts,
     prompt: payload.prompt,
     topic_id: meta.topic_id,
     topic_directory_id: meta.topic_directory_id,
   });
   return {
-    note_id: result.note_id,
+    ...completedParse(result),
     title: result.title,
     link_title: result.link_title,
-    content_length: result.content.length,
   };
 }
 
-export async function runUploadJob(payload: UploadPayload): Promise<JobResult> {
-  const meta = await cachedKbTopic(payload.topic_alias);
+export async function runUploadJob(payload: UploadPayload, opts: SseOptions = {}): Promise<JobResult> {
+  const meta = await cachedKbTopic(payload.topic_alias, opts.signal);
   const result = await uploadLocalMedia(payload.file, {
+    ...opts,
     kind: payload.kind,
     duration_ms: payload.duration_ms,
     prompt: payload.prompt,
@@ -43,9 +51,8 @@ export async function runUploadJob(payload: UploadPayload): Promise<JobResult> {
     topic_directory_id: meta.topic_directory_id,
   });
   return {
-    note_id: result.note_id,
+    ...completedParse(result),
     title: result.title,
-    content_length: result.content.length,
     oss_url: result.oss_url,
     file_id: result.file_id,
   };

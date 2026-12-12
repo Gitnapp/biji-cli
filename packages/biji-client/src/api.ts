@@ -1,3 +1,8 @@
+import { once } from "node:events";
+import type { FileHandle } from "node:fs/promises";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { finished, pipeline } from "node:stream/promises";
 import { setToken } from "./auth.js";
 import {
   LEGACY_API,
@@ -55,7 +60,7 @@ export async function getNote(noteId: string) {
 }
 
 export async function getNoteFromLegacy(idOrPrime: string) {
-  return request<BijiResp<{ data?: NoteSummary }>>(LEGACY_API, `/voicenotes/web/notes/${idOrPrime}`);
+  return request<BijiResp<{ data?: NoteSummary; note_id?: string }>>(LEGACY_API, `/voicenotes/web/notes/${idOrPrime}`);
 }
 
 export async function searchNotes(query: string, page = 1, pageSize = 20) {
@@ -568,8 +573,8 @@ export async function getRelatedNotes(noteId: string) {
   return request(NOTES_API, `/voicenotes/web/notes/${noteId}/relation`);
 }
 
-export async function getNoteOriginal(noteId: string) {
-  return request(NOTES_API, `/voicenotes/web/notes/${noteId}/original`);
+export async function getNoteOriginal(noteId: string, signal?: AbortSignal) {
+  return request(NOTES_API, `/voicenotes/web/notes/${noteId}/original`, { signal });
 }
 
 export async function createNoteStream(params: Record<string, unknown>, options?: SseOptions): Promise<SseResult> {
@@ -603,7 +608,7 @@ export async function aiAnalyzeLink(url: string, options?: AiAnalyzeLinkOptions)
   const path = options?.topic_id ? "/voicenotes/web/topics/notes/stream" : "/voicenotes/web/notes/stream";
   if (options?.topic_id) body.topic_id = options.topic_id;
   if (options?.topic_directory_id) body.topic_directory_id = options.topic_directory_id;
-  return requestSSE(LEGACY_API, path, body, { onChunk: options?.onChunk });
+  return requestSSE(LEGACY_API, path, body, options);
 }
 
 // ──────────────────── AI: Yoda Chat ────────────────────
@@ -812,11 +817,11 @@ export async function searchKnowledgeBooks(query: string, page = 1, pageSize = 2
  * uses to render the KB tree, and returns extras like `root_dir`, `extend_data`,
  * `config.file_max_size`, `last_update_time_desc`, etc.
  */
-export async function listKbManagedTopics(page = 1, size = 50, isSelection = 0) {
+export async function listKbManagedTopics(page = 1, size = 50, isSelection = 0, signal?: AbortSignal) {
   return request<BijiResp<{ count?: number; has_more?: boolean; list?: KbTopic[] }>>(
     OPEN_API,
     "/v1/web/topic/list/manager",
-    { params: { is_selection: isSelection, page, size }, extraHeaders: { "X-Av": "1.2.2" } },
+    { signal, params: { is_selection: isSelection, page, size }, extraHeaders: { "X-Av": "1.2.2" } },
   );
 }
 
@@ -882,16 +887,18 @@ export interface LocalMediaTokenResponse {
 }
 
 /** Step 1: request an OSS presigned URL for a local audio file. */
-export async function getLocalAudioUploadToken(req: LocalMediaTokenRequest) {
+export async function getLocalAudioUploadToken(req: LocalMediaTokenRequest, signal?: AbortSignal) {
   return request<{ c?: LocalMediaTokenResponse }>(LEGACY_API, "/voicenotes/web/notes/local_audio/token", {
+    signal,
     method: "POST",
     body: req,
   });
 }
 
 /** Step 1 for video — biji uses a parallel endpoint, mirroring the audio shape. */
-export async function getLocalVideoUploadToken(req: LocalMediaTokenRequest) {
+export async function getLocalVideoUploadToken(req: LocalMediaTokenRequest, signal?: AbortSignal) {
   return request<{ c?: LocalMediaTokenResponse }>(LEGACY_API, "/voicenotes/web/notes/local_video/token", {
+    signal,
     method: "POST",
     body: req,
   });
@@ -903,23 +910,39 @@ export async function getLocalVideoUploadToken(req: LocalMediaTokenRequest) {
  * Includes the OSS callback header that triggers biji's `notify.luojilab.com` webhook,
  * which is what binds the uploaded file to `file_id` for the subsequent AI stream call.
  */
-export async function uploadMediaToOss(token: LocalMediaTokenInfo, bytes: ArrayBuffer | Uint8Array): Promise<void> {
-  const view = bytes instanceof Uint8Array
-    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    : new Uint8Array(bytes);
-  const resp = await fetch(token.put_sign_url, {
-    method: "PUT",
-    headers: {
-      "Content-Type": token.put_content_type,
-      "Content-MD5": token.put_md5,
-      "x-oss-callback": token.put_callback,
-    },
-    body: view as unknown as BodyInit,
-  });
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => "");
-    throw new Error(`OSS PUT failed: ${resp.status} ${resp.statusText}\n${text.slice(0, 500)}`);
+export async function uploadMediaToOss(
+  token: LocalMediaTokenInfo,
+  bytes: ArrayBuffer | Uint8Array | { file: FileHandle; size: number },
+  signal?: AbortSignal,
+): Promise<void> {
+  const headers = {
+    "Content-Type": token.put_content_type,
+    "Content-MD5": token.put_md5,
+    "x-oss-callback": token.put_callback,
+  };
+  if ("file" in bytes) {
+    // Use native backpressure and wait for the OSS callback response as well
+    // as the end of the PUT. Never forward biji auth or follow a redirect.
+    const send = token.put_sign_url.startsWith("https:") ? httpsRequest : httpRequest;
+    const req = send(token.put_sign_url, {
+      method: "PUT", signal, headers: { ...headers, "Content-Length": String(bytes.size) },
+    });
+    const accepted = once(req, "response").then(async ([res]: IncomingMessage[]) => {
+      res.resume();
+      await finished(res);
+      const status = res.statusCode ?? 0;
+      if (status < 200 || status >= 300) throw new Error(`OSS PUT failed: HTTP ${status}`);
+    });
+    const stream = bytes.file.createReadStream({ start: 0, end: bytes.size - 1, highWaterMark: 256 * 1024, autoClose: false });
+    await Promise.all([pipeline(stream, req, { signal }), accepted]);
+    return;
   }
+  const resp = await fetch(token.put_sign_url, { signal, method: "PUT", headers, body: bytes as BodyInit });
+  if (!resp.ok) {
+    await resp.body?.cancel();
+    throw new Error(`OSS PUT failed: HTTP ${resp.status}`);
+  }
+  await resp.arrayBuffer();
 }
 
 export interface AiAnalyzeLocalMediaOptions extends SseOptions {
@@ -980,7 +1003,7 @@ export async function aiAnalyzeLocalAudio(
   const path = options?.topic_id
     ? "/voicenotes/web/topics/notes/stream_on_local_audio"
     : "/voicenotes/web/notes/stream_on_local_audio";
-  return requestSSE(LEGACY_API, path, body, { onChunk: options?.onChunk });
+  return requestSSE(LEGACY_API, path, body, options);
 }
 
 /** Step 3 for video — same shape as audio with `local_video` paths. */
@@ -993,7 +1016,7 @@ export async function aiAnalyzeLocalVideo(
   const path = options?.topic_id
     ? "/voicenotes/web/topics/notes/stream_on_local_video"
     : "/voicenotes/web/notes/stream_on_local_video";
-  return requestSSE(LEGACY_API, path, body, { onChunk: options?.onChunk });
+  return requestSSE(LEGACY_API, path, body, options);
 }
 
 export async function getYodaPublicShare(shareId: string) {

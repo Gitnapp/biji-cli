@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import * as fs from "fs";
 import { authStatus, FileAuthStorage, getUserInfo } from "@gitnapp/biji-client";
-import { counts, isWorkerAlive, dbPath, logPath } from "@gitnapp/biji-queue";
+import { counts, getPause, isWorkerAlive, dbPath, logPath } from "@gitnapp/biji-queue";
 import { formatAuthStatus } from "./auth.js";
 import { allStatuses, resolveServerSpec } from "../mcp-targets.js";
 
@@ -83,6 +83,8 @@ async function runChecks(opts: { offline?: boolean }): Promise<Check[]> {
   try {
     const alive = isWorkerAlive();
     const c = counts();
+    const pause = getPause();
+    if (pause) checks.push({ name: "Queue paused", level: "warn", detail: `${pause.reason} — run biji queue resume when ready` });
     const failedNote = c.failed > 0 ? ` — ${c.failed} failed (\`biji queue list --status failed\`)` : "";
     checks.push({
       name: "Queue",

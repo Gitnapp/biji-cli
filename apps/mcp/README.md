@@ -1,3 +1,3 @@
 # @gitnapp/biji-mcp (internal)
 
-stdio MCP server for Get笔记 (biji.com): ~93 note/KB/chat/upload/export tools + 7 queue tools. Not published on its own — it is bundled into `@gitnapp/biji-cli` and started with `biji mcp`. `src/index.ts` exports `createMcpServer()` / `startMcpServer()`.
+The Get笔记 stdio server ships with `@gitnapp/biji-cli` and starts with `biji mcp`. Its nine queue tools share the CLI's worker and SQLite database. `queue_pause` and `queue_resume` apply to all batches. `queue_status` and `queue_retry` accept a batch filter. `src/index.ts` exports `createMcpServer()` and `startMcpServer()`.
