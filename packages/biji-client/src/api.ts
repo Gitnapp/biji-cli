@@ -1,3 +1,8 @@
+import { once } from "node:events";
+import type { FileHandle } from "node:fs/promises";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { finished, pipeline } from "node:stream/promises";
 import { setToken } from "./auth.js";
 import {
   LEGACY_API,
@@ -905,24 +910,39 @@ export async function getLocalVideoUploadToken(req: LocalMediaTokenRequest, sign
  * Includes the OSS callback header that triggers biji's `notify.luojilab.com` webhook,
  * which is what binds the uploaded file to `file_id` for the subsequent AI stream call.
  */
-export async function uploadMediaToOss(token: LocalMediaTokenInfo, bytes: ArrayBuffer | Uint8Array, signal?: AbortSignal): Promise<void> {
-  const view = bytes instanceof Uint8Array
-    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    : new Uint8Array(bytes);
-  const resp = await fetch(token.put_sign_url, {
-    signal,
-    method: "PUT",
-    headers: {
-      "Content-Type": token.put_content_type,
-      "Content-MD5": token.put_md5,
-      "x-oss-callback": token.put_callback,
-    },
-    body: view as unknown as BodyInit,
-  });
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => "");
-    throw new Error(`OSS PUT failed: ${resp.status} ${resp.statusText}\n${text.slice(0, 500)}`);
+export async function uploadMediaToOss(
+  token: LocalMediaTokenInfo,
+  bytes: ArrayBuffer | Uint8Array | { file: FileHandle; size: number },
+  signal?: AbortSignal,
+): Promise<void> {
+  const headers = {
+    "Content-Type": token.put_content_type,
+    "Content-MD5": token.put_md5,
+    "x-oss-callback": token.put_callback,
+  };
+  if ("file" in bytes) {
+    // Use native backpressure and wait for the OSS callback response as well
+    // as the end of the PUT. Never forward biji auth or follow a redirect.
+    const send = token.put_sign_url.startsWith("https:") ? httpsRequest : httpRequest;
+    const req = send(token.put_sign_url, {
+      method: "PUT", signal, headers: { ...headers, "Content-Length": String(bytes.size) },
+    });
+    const accepted = once(req, "response").then(async ([res]: IncomingMessage[]) => {
+      res.resume();
+      await finished(res);
+      const status = res.statusCode ?? 0;
+      if (status < 200 || status >= 300) throw new Error(`OSS PUT failed: HTTP ${status}`);
+    });
+    const stream = bytes.file.createReadStream({ start: 0, end: bytes.size - 1, highWaterMark: 256 * 1024, autoClose: false });
+    await Promise.all([pipeline(stream, req, { signal }), accepted]);
+    return;
   }
+  const resp = await fetch(token.put_sign_url, { signal, method: "PUT", headers, body: bytes as BodyInit });
+  if (!resp.ok) {
+    await resp.body?.cancel();
+    throw new Error(`OSS PUT failed: HTTP ${resp.status}`);
+  }
+  await resp.arrayBuffer();
 }
 
 export interface AiAnalyzeLocalMediaOptions extends SseOptions {

@@ -248,7 +248,6 @@ export async function analyzeLink(url: string, options: AnalyzeLinkOptions = {})
 
 // ──────────────────── Local Media Upload ────────────────────
 
-const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac", ".opus", ".webm"]);
 const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"]);
 
 export interface UploadLocalMediaOptions extends SseOptions {
@@ -272,39 +271,60 @@ export interface UploadLocalMediaResult {
   kind: LocalMediaKind;
 }
 
+async function prepareMedia(
+  abs: string, kind: LocalMediaKind, type: string, opts: UploadLocalMediaOptions,
+): Promise<LocalMediaTokenResponse> {
+  // Reuse one descriptor for both passes. The signed upload needs the digest
+  // before sending any bytes, including when the server has already seen it.
+  const file = await fs.promises.open(abs, "r");
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || !stat.size) throw new Error(`Empty or invalid media file: ${abs}`);
+    const hash = createHash("md5");
+    const buffer = Buffer.allocUnsafe(Math.min(stat.size, 512 * 1024));
+    for (let offset = 0; offset < stat.size;) {
+      opts.signal?.throwIfAborted();
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, stat.size - offset), offset);
+      if (!bytesRead) throw new Error("Media file changed while hashing");
+      hash.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    opts.signal?.throwIfAborted();
+    const getToken = kind === "video" ? getLocalVideoUploadToken : getLocalAudioUploadToken;
+    const response = await getToken({
+      duration_ms: opts.duration_ms ?? 0, local_name: path.basename(abs),
+      md5: hash.digest("base64"), size_byte: stat.size, type,
+    }, opts.signal);
+    checkApiResponse(response);
+    const token = response.c;
+    if (!token?.token_info) throw new Error("Failed to obtain upload token");
+    const current = await file.stat();
+    if (current.size !== stat.size || current.mtimeMs !== stat.mtimeMs) {
+      throw new Error("Media file changed before upload");
+    }
+    if (!token.is_uploaded) {
+      await uploadMediaToOss(token.token_info, { file, size: stat.size }, opts.signal);
+    }
+    return token;
+  } finally {
+    await file.close();
+  }
+}
+
 export async function uploadLocalMedia(
   filePath: string,
   opts: UploadLocalMediaOptions = {},
 ): Promise<UploadLocalMediaResult> {
   const abs = path.resolve(filePath);
-  if (!fs.existsSync(abs)) throw new Error(`file not found: ${abs}`);
-  const buf = fs.readFileSync(abs);
+  opts.signal?.throwIfAborted();
+  if (opts.duration_ms !== undefined && (!Number.isSafeInteger(opts.duration_ms) || opts.duration_ms < 0)) {
+    throw new Error("Duration must be a non-negative integer in milliseconds");
+  }
   const ext = path.extname(abs).toLowerCase();
-  const baseName = path.basename(abs);
-  const kind: LocalMediaKind =
-    opts.kind ?? (VIDEO_EXT.has(ext) ? "video" : AUDIO_EXT.has(ext) ? "audio" : "audio");
-  const md5 = createHash("md5").update(buf).digest("base64");
-  const type = ext.startsWith(".") ? ext.slice(1) : ext || (kind === "video" ? "mp4" : "mp3");
-
-  const tokenReq = {
-    duration_ms: opts.duration_ms ?? 0,
-    local_name: baseName,
-    md5,
-    size_byte: buf.byteLength,
-    type,
-  };
-
-  const tokenResp =
-    kind === "video" ? await getLocalVideoUploadToken(tokenReq, opts.signal) : await getLocalAudioUploadToken(tokenReq, opts.signal);
-  checkApiResponse(tokenResp);
-  const token: LocalMediaTokenResponse | undefined = tokenResp.c;
-  if (!token?.token_info) {
-    throw new Error("Failed to obtain upload token");
-  }
-
-  if (!token.is_uploaded) {
-    await uploadMediaToOss(token.token_info, buf, opts.signal);
-  }
+  const kind = opts.kind ?? (VIDEO_EXT.has(ext) ? "video" : "audio");
+  const type = ext.slice(1) || (kind === "video" ? "mp4" : "mp3");
+  const token = await prepareMedia(abs, kind, type, opts);
+  opts.signal?.throwIfAborted();
 
   const sseOpts = {
     prompt: opts.prompt,
