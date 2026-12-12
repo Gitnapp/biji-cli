@@ -8,11 +8,11 @@ import type { JobResult, LinkPayload, UploadPayload } from "./types.js";
  */
 const kbTopicCache = new Map<string, { topic_id: string; topic_directory_id: string }>();
 
-async function cachedKbTopic(alias?: string): Promise<{ topic_id?: string; topic_directory_id?: string }> {
+async function cachedKbTopic(alias?: string, signal?: AbortSignal): Promise<{ topic_id?: string; topic_directory_id?: string }> {
   if (!alias) return {};
   const hit = kbTopicCache.get(alias);
   if (hit) return hit;
-  const meta = await resolveKbTopic(alias);
+  const meta = await resolveKbTopic(alias, signal);
   const resolved = { topic_id: meta.topic_id, topic_directory_id: meta.topic_directory_id };
   kbTopicCache.set(alias, resolved);
   return resolved;
@@ -26,7 +26,7 @@ function completedParse(result: { note_id?: string; content: string }) {
 }
 
 export async function runLinkJob(payload: LinkPayload, opts: SseOptions = {}): Promise<JobResult> {
-  const meta = await cachedKbTopic(payload.topic_alias);
+  const meta = await cachedKbTopic(payload.topic_alias, opts.signal);
   const result = await analyzeLink(payload.url, {
     ...opts,
     prompt: payload.prompt,
@@ -41,7 +41,7 @@ export async function runLinkJob(payload: LinkPayload, opts: SseOptions = {}): P
 }
 
 export async function runUploadJob(payload: UploadPayload, opts: SseOptions = {}): Promise<JobResult> {
-  const meta = await cachedKbTopic(payload.topic_alias);
+  const meta = await cachedKbTopic(payload.topic_alias, opts.signal);
   const result = await uploadLocalMedia(payload.file, {
     ...opts,
     kind: payload.kind,

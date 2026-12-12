@@ -2,11 +2,13 @@ import { Command } from "commander";
 import * as fs from "fs";
 import {
   analyzeLink,
+  checkApiResponse,
   createMarkdownNote,
   createTopic,
   deleteTopic,
   editTopic,
   importNotesToTopic,
+  listAllKbManagedTopics,
   listAllKbTopicResources,
   listKbManagedTopics,
   listKbTopicResources,
@@ -25,6 +27,7 @@ function assertBijiOk(res: { h?: { c?: number; e?: string }; msg?: string } | un
     const reason = res?.h?.e || res?.msg || `code=${code}`;
     throw new Error(`${action} failed: ${reason}`);
   }
+  checkApiResponse(res);
 }
 
 function printResourceList(resources: KbResourceEntry[]): void {
@@ -41,9 +44,11 @@ export function registerKbCommand(program: Command): void {
 
   kb.command("list")
     .description("List your KB topics (the ones shown in biji.com 知识库 sidebar)")
-    .option("--json", "raw JSON output")
-    .action(async (opts: { json?: boolean }) => {
-      const res = await listKbManagedTopics();
+    .option("--all", "fetch all managed topics across pages")
+    .option("--json", "output JSON (combined c.list and pages_fetched with --all)")
+    .action(async (opts: { json?: boolean; all?: boolean }) => {
+      const res = opts.all ? await listAllKbManagedTopics() : await listKbManagedTopics();
+      checkApiResponse(res);
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -137,13 +142,14 @@ export function registerKbCommand(program: Command): void {
     .action(async (alias: string, opts: { page?: string; all?: boolean; recursive?: boolean; directory?: string; json?: boolean }) => {
       const meta = await resolveKbTopic(alias);
       const dirId = opts.directory ?? meta.topic_directory_id;
+      const topicAlias = meta.id_alias ?? alias;
       if (opts.all || opts.recursive) {
-        const result = await listAllKbTopicResources(alias, dirId, { recursive: Boolean(opts.recursive) });
+        const result = await listAllKbTopicResources(topicAlias, dirId, { recursive: Boolean(opts.recursive) });
         if (opts.json) {
           console.log(
             JSON.stringify(
               {
-                topic: { id: meta.topic_id, id_alias: alias, name: meta.name },
+                topic: { id: meta.topic_id, id_alias: topicAlias, name: meta.name },
                 directory_id: dirId,
                 recursive: Boolean(opts.recursive),
                 ...result,
@@ -159,7 +165,10 @@ export function registerKbCommand(program: Command): void {
         printResourceList(result.resources);
         return;
       }
-      const res = await listKbTopicResources(alias, dirId, { page: Number(opts.page ?? 1) });
+      const page = Number(opts.page ?? 1);
+      if (!Number.isSafeInteger(page) || page < 1) throw new Error("--page must be a positive integer");
+      const res = await listKbTopicResources(topicAlias, dirId, { page });
+      checkApiResponse(res);
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -194,6 +203,7 @@ export function registerKbCommand(program: Command): void {
         content: body,
         title: opts.title,
       });
+      assertBijiOk(res, "add KB note");
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -217,7 +227,7 @@ export function registerKbCommand(program: Command): void {
         resourceIds = ids.map((rid) => ({ resource_id: Number(rid) }));
       } else {
         const dirId = opts.directory ?? meta.topic_directory_id;
-        const map = await resolveNoteIdsToResourceIds(alias, dirId, ids);
+        const map = await resolveNoteIdsToResourceIds(meta.id_alias ?? alias, dirId, ids);
         const missing = ids.filter((n) => !map.has(n));
         if (missing.length) {
           console.error(`Note(s) not found in KB「${meta.name}」: ${missing.join(", ")}`);
@@ -228,12 +238,13 @@ export function registerKbCommand(program: Command): void {
       const results: Array<{ resource_id: number; note_id?: string; ok: boolean; error?: string }> = [];
       for (const r of resourceIds) {
         try {
-          await removeResourceFromTopic(r.resource_id, meta.topic_id);
+          assertBijiOk(await removeResourceFromTopic(r.resource_id, meta.topic_id), "remove KB resource");
           results.push({ ...r, ok: true });
         } catch (e) {
           results.push({ ...r, ok: false, error: (e as Error).message });
         }
       }
+      if (results.some(r => !r.ok)) process.exitCode = 1;
       if (opts.json) {
         console.log(JSON.stringify(results, null, 2));
         return;
@@ -261,7 +272,7 @@ export function registerKbCommand(program: Command): void {
         resourceIds = ids.map((rid) => ({ resource_id: Number(rid) }));
       } else {
         const fromDirId = opts.fromDirectory ?? from.topic_directory_id;
-        const map = await resolveNoteIdsToResourceIds(fromAlias, fromDirId, ids);
+        const map = await resolveNoteIdsToResourceIds(from.id_alias ?? fromAlias, fromDirId, ids);
         const missing = ids.filter((n) => !map.has(n));
         if (missing.length) {
           console.error(`Note(s) not found in KB「${from.name}」: ${missing.join(", ")}`);
@@ -272,12 +283,13 @@ export function registerKbCommand(program: Command): void {
       const results: Array<{ resource_id: number; note_id?: string; ok: boolean; error?: string }> = [];
       for (const r of resourceIds) {
         try {
-          await moveResourceToTopic(r.resource_id, from.topic_id, to.topic_id, toDirId);
+          assertBijiOk(await moveResourceToTopic(r.resource_id, from.topic_id, to.topic_id, toDirId), "move KB resource");
           results.push({ ...r, ok: true });
         } catch (e) {
           results.push({ ...r, ok: false, error: (e as Error).message });
         }
       }
+      if (results.some(r => !r.ok)) process.exitCode = 1;
       if (opts.json) {
         console.log(JSON.stringify(results, null, 2));
         return;
@@ -298,6 +310,7 @@ export function registerKbCommand(program: Command): void {
       const meta = await resolveKbTopic(alias);
       const dirId = opts.directory ?? meta.topic_directory_id;
       const res = await importNotesToTopic(noteIds, meta.topic_id, dirId);
+      assertBijiOk(res, "attach KB notes");
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;

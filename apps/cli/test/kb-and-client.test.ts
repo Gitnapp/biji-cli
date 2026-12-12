@@ -7,6 +7,8 @@ import {
   createTopic,
   listAllKbTopicResources,
   request,
+  resolveKbTopic,
+  resolveNoteIdsToResourceIds,
   setAuthStorage,
   type AuthInfo,
 } from "@gitnapp/biji-client";
@@ -124,6 +126,50 @@ test("kb create prints topic summary and supports --json", async (t) => {
 test("kb create rejects on API business error code", async (t) => {
   t.mock.method(api, "createTopic", async () => ({ h: { c: 40001, e: "名称重复" } }));
   await assert.rejects(program().parseAsync(["kb", "create", "Dup"], { from: "user" }), /名称重复/);
+});
+
+test("topic lookup scans beyond 50, stops at a hit, and kb list --all merges pages", async (t) => {
+  const output = capture(t);
+  const topics = Array.from({ length: 101 }, (_, i) => ({
+    id: i + 1, id_alias: "t" + (i + 1), name: "Topic " + i, root_dir: { id: i + 50 },
+  }));
+  const pages = t.mock.method(api, "listKbManagedTopics", async (page = 1, size = 50) => ({
+    c: { list: topics.slice((page - 1) * size, page * size), count: topics.length },
+  }));
+  assert.equal((await resolveKbTopic("t51")).topic_id, "51");
+  assert.equal(pages.mock.callCount(), 2);
+  assert.equal((await resolveKbTopic("101")).topic_directory_id, "150");
+  await program().parseAsync(["kb", "list", "--all", "--json"], { from: "user" });
+  const all = JSON.parse(output());
+  assert.deepEqual(all.c.list, topics);
+  assert.equal(all.pages_fetched, 3);
+  assert.equal(all.c.has_more, false);
+});
+
+test("KB pagination handles directory-only pages and prefers the note_id shown to users", async (t) => {
+  t.mock.method(api, "listKbTopicResources", async (_a: string, _d: string, { page }: { page: number }) =>
+    page === 1 ? { c: { has_next: 1, resources: null, directories: [{ id: 2 }] } } :
+      { c: { has_next: "0", resources: [
+        { id: 90, resource_note_meta_data: { note_id: "n1", id: "other" } },
+        { id: 91, resource_note_meta_data: { id: "n2" } },
+      ] } });
+  const all = await listAllKbTopicResources("kb", 1);
+  assert.equal(all.pages_fetched, 2);
+  assert.equal(all.total, 2);
+  const bindings = await resolveNoteIdsToResourceIds("kb", 1, ["n1", "n2", "other"]);
+  assert.deepEqual([...bindings], [["n1", 90], ["n2", 91]]);
+});
+
+test("KB pagination rejects business errors, repeated pages and truncation", async (t) => {
+  t.mock.method(api, "listKbManagedTopics", async () => ({ h: { c: 4001 } }));
+  await assert.rejects(resolveKbTopic("topic"), /4001/);
+  const list = t.mock.method(api, "listKbTopicResources", async () => ({
+    c: { has_next: true, resources: [{ id: 1 }] },
+  }));
+  await assert.rejects(listAllKbTopicResources("topic", 1, { maxPages: 1 }), /page limit/i);
+  await assert.rejects(listAllKbTopicResources("topic", 1), /stalled/i);
+  list.mock.mockImplementation(async () => ({ h: { c: 40014 }, c: { resources: [] } }));
+  await assert.rejects(listAllKbTopicResources("topic", 1), /40014/);
 });
 
 test("kb edit preserves untouched fields and requires at least one option", async (t) => {

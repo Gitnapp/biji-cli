@@ -817,11 +817,11 @@ export async function searchKnowledgeBooks(query: string, page = 1, pageSize = 2
  * uses to render the KB tree, and returns extras like `root_dir`, `extend_data`,
  * `config.file_max_size`, `last_update_time_desc`, etc.
  */
-export async function listKbManagedTopics(page = 1, size = 50, isSelection = 0) {
+export async function listKbManagedTopics(page = 1, size = 50, isSelection = 0, signal?: AbortSignal) {
   return request<BijiResp<{ count?: number; has_more?: boolean; list?: KbTopic[] }>>(
     OPEN_API,
     "/v1/web/topic/list/manager",
-    { params: { is_selection: isSelection, page, size }, extraHeaders: { "X-Av": "1.2.2" } },
+    { signal, params: { is_selection: isSelection, page, size }, extraHeaders: { "X-Av": "1.2.2" } },
   );
 }
 
