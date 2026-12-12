@@ -39,6 +39,16 @@ function printResourceList(resources: KbResourceEntry[]): void {
   }
 }
 
+function explicitResources(ids: string[]) {
+  return ids.map(raw => {
+    const resource_id = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(resource_id) || resource_id < 1) {
+      throw new Error(`Invalid resource ID: ${raw}`);
+    }
+    return { resource_id };
+  });
+}
+
 export function registerKbCommand(program: Command): void {
   const kb = program.command("kb").description("Knowledge-base (知识库) topics: list / create / edit / delete / resources / add / link");
 
@@ -224,7 +234,7 @@ export function registerKbCommand(program: Command): void {
       const meta = await resolveKbTopic(alias);
       let resourceIds: Array<{ note_id?: string; resource_id: number }>;
       if (opts.byResourceId) {
-        resourceIds = ids.map((rid) => ({ resource_id: Number(rid) }));
+        resourceIds = explicitResources(ids);
       } else {
         const dirId = opts.directory ?? meta.topic_directory_id;
         const map = await resolveNoteIdsToResourceIds(meta.id_alias ?? alias, dirId, ids);
@@ -269,7 +279,7 @@ export function registerKbCommand(program: Command): void {
       const toDirId = opts.toDirectory ?? to.topic_directory_id;
       let resourceIds: Array<{ note_id?: string; resource_id: number }>;
       if (opts.byResourceId) {
-        resourceIds = ids.map((rid) => ({ resource_id: Number(rid) }));
+        resourceIds = explicitResources(ids);
       } else {
         const fromDirId = opts.fromDirectory ?? from.topic_directory_id;
         const map = await resolveNoteIdsToResourceIds(from.id_alias ?? fromAlias, fromDirId, ids);

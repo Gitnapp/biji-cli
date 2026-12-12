@@ -172,6 +172,32 @@ test("KB pagination rejects business errors, repeated pages and truncation", asy
   await assert.rejects(listAllKbTopicResources("topic", 1), /40014/);
 });
 
+for (const [cmd, endpoint, args] of [
+  ["remove", "removeResourceFromTopic", ["from"]],
+  ["move", "moveResourceToTopic", ["from", "to"]],
+] as const) {
+  test(`kb ${cmd} validates all IDs up front and reports partial failures in JSON and exit status`, async (t) => {
+    const output = capture(t);
+    t.mock.method(flows, "resolveKbTopic", async () => ({ topic_id: "1", topic_directory_id: "2" }));
+    const apiCall = t.mock.method(api, endpoint, async (id: number) =>
+      id === 90 ? { h: { c: 0 } } : { h: { c: 40014, e: "slow down" } });
+    const base = ["kb", cmd, ...args, "--by-resource-id", "--json"];
+    await assert.rejects(program().parseAsync([...base, "90", "9007199254740993"], { from: "user" }), /Invalid resource ID/);
+    assert.equal(apiCall.mock.callCount(), 0);
+    const oldExit = process.exitCode;
+    try {
+      await program().parseAsync([...base, "90", "91"], { from: "user" });
+      assert.equal(process.exitCode, 1);
+      const results = JSON.parse(output());
+      assert.equal(results[0].ok, true);
+      assert.equal(results[1].ok, false);
+      assert.match(results[1].error, /slow down/);
+    } finally {
+      process.exitCode = oldExit;
+    }
+  });
+}
+
 test("kb edit preserves untouched fields and requires at least one option", async (t) => {
   const output = capture(t);
   t.mock.method(flows, "resolveKbTopic", async () => ({
