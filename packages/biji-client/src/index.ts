@@ -7,4 +7,6 @@ export * from "./flows.js";
 export * from "./original.js";
 export * from "./catalog.js";
 export * from "./tags.js";
+export * from "./openapi.js";
+export * from "./discovery.js";
 export * from "./markdown.js";

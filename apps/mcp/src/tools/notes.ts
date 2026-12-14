@@ -5,6 +5,29 @@ import { json } from "../respond.js";
 
 export function register(server: McpServer): void {
   server.tool(
+    "global_search",
+    "Search across notes, files, managed topics, works, chat history and books.",
+    {
+      query: z.string(),
+      scope: z.enum(["all", ...api.scopes]).optional(),
+      limit: z.number().int().positive().max(100).optional(),
+      page: z.number().int().positive().optional(),
+      work_type: z.enum(["work", "seed", "journal", "report"]).optional(),
+    },
+    async ({ query, scope, limit, page, work_type }) =>
+      json(await api.globalSearch(query, { scope, limit, page, workType: work_type })),
+  );
+  server.tool(
+    "semantic_search",
+    "OpenAPI semantic recall. Returns non-exhaustive top results, optionally within one topic.",
+    {
+      query: z.string(),
+      topic_alias: z.string().optional(),
+      top_k: z.number().int().min(1).max(10).optional(),
+    },
+    async ({ query, topic_alias, top_k }) => json(await api.semanticSearch(query, topic_alias, top_k)),
+  );
+  server.tool(
     "batch_add_note_tags",
     "Add tags to notes without replacing existing tags. Preview by default.",
     {
