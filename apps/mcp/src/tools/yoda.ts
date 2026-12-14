@@ -66,16 +66,51 @@ export function register(server: McpServer): void {
       "Use `raw_body` only for advanced overrides of the upstream payload.",
     {
       question: z.string().describe("The question / message to send to Yoda AI"),
-      session_id: z.string().optional().describe("Existing session to continue. Omit to auto-create a new session (its id is returned)."),
+      session_id: z
+        .string()
+        .optional()
+        .describe("Existing session to continue. Omit to auto-create a new session (its id is returned)."),
       notes: z.boolean().optional().default(true).describe("RAG over your notes (default: true)"),
       web: z.boolean().optional().default(false).describe("Enable web search (default: false)"),
       dedao: z.boolean().optional().default(false).describe("Enable Dedao (得到) knowledge base (default: false)"),
-      parent_id: z.string().optional().describe("Parent assistant message id for multi-turn continuity. Auto-resolved to the session's last answer when omitted."),
+      note_ids: z.array(z.string().min(1)).min(1).optional(),
+      topic_aliases: z.array(z.string().min(1)).min(1).optional(),
+      scholar: z.boolean().optional(),
+      dry_run: z.boolean().optional().describe("Only resolve the selected resources, do not send a question"),
+      parent_id: z
+        .string()
+        .optional()
+        .describe(
+          "Parent assistant message id for multi-turn continuity. Auto-resolved to the session's last answer when omitted.",
+        ),
       action: z.string().optional().default("next").describe("Upstream action (default: 'next')"),
       mode: z.string().optional().default("AUTO").describe("Retrieval mode (default: 'AUTO')"),
-      raw_body: z.record(z.string(), z.unknown()).optional().describe("Advanced: extra fields shallow-merged over the constructed body (escape hatch for the full upstream schema)."),
+      raw_body: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe(
+          "Advanced: extra fields shallow-merged over the constructed body (escape hatch for the full upstream schema).",
+        ),
     },
-    async ({ question, session_id, notes, web, dedao, parent_id, action, mode, raw_body }) => {
+    async ({
+      question,
+      session_id,
+      notes,
+      web,
+      dedao,
+      parent_id,
+      action,
+      mode,
+      raw_body,
+      note_ids,
+      topic_aliases,
+      scholar,
+      dry_run,
+    }) => {
+      if (raw_body && (note_ids || topic_aliases || dry_run))
+        throw new Error("Cannot override a selected or previewed scope");
+      const scope = await api.chatScope({ noteIds: note_ids, topicAliases: topic_aliases, notes, web, dedao, scholar });
+      if (dry_run) return json({ scope });
       // 1. Resolve session: continue the given one, or create a fresh session.
       let sid = session_id;
       let newSession = false;
@@ -83,7 +118,12 @@ export function register(server: McpServer): void {
         const created = (await api.createYodaChat("")) as { c?: { id?: string; session?: { id?: string } } };
         sid = created?.c?.id ?? created?.c?.session?.id;
         if (!sid) {
-          return { isError: true, content: [{ type: "text", text: `Failed to create a Yoda session: ${JSON.stringify(created).slice(0, 300)}` }] };
+          return {
+            isError: true,
+            content: [
+              { type: "text", text: `Failed to create a Yoda session: ${JSON.stringify(created).slice(0, 300)}` },
+            ],
+          };
         }
         newSession = true;
       }
@@ -91,23 +131,25 @@ export function register(server: McpServer): void {
       let pid = parent_id ?? "";
       if (!parent_id && !newSession) {
         try {
-          const msgs = (await api.getYodaChatMessages(sid, undefined, 50)) as { c?: { items?: Array<{ role?: string; message_id?: string }> } };
+          const msgs = (await api.getYodaChatMessages(sid, undefined, 50)) as {
+            c?: { items?: Array<{ role?: string; message_id?: string }> };
+          };
           const items = msgs?.c?.items ?? [];
           for (let i = items.length - 1; i >= 0; i--) {
-            if (items[i].role === "assistant" && items[i].message_id) { pid = items[i].message_id as string; break; }
+            if (items[i].role === "assistant" && items[i].message_id) {
+              pid = items[i].message_id as string;
+              break;
+            }
           }
-        } catch { /* best-effort; fall back to empty parent */ }
+        } catch {
+          /* best-effort; fall back to empty parent */
+        }
       }
       // 3. Build the canonical body (mirrors the CLI `biji chat` payload), then
       //    shallow-merge raw_body for advanced overrides.
       const body: Record<string, unknown> = {
         mode,
-        notes: { select_all: notes !== false },
-        web: Boolean(web),
-        dedao: Boolean(dedao),
-        study: false,
-        topics: {},
-        selected_resources: [],
+        ...scope,
         parent_id: pid,
         question,
         action,
@@ -115,8 +157,13 @@ export function register(server: McpServer): void {
         ...(raw_body ?? {}),
       };
       const res = await api.yodaChatStream(body);
-      return json({ session_id: sid, new_session: newSession, ai_response: res.content, event_count: res.events.length });
-    }
+      return json({
+        session_id: sid,
+        new_session: newSession,
+        ai_response: res.content,
+        event_count: res.events.length,
+      });
+    },
   );
 
   server.tool(

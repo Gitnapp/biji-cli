@@ -34,6 +34,17 @@ export function noteIdOf(raw: unknown): string | undefined {
   return undefined;
 }
 
+/** A 64-bit resource identifier must survive the first JSON decode. */
+export function decodeApiJson(text: string): unknown {
+  return JSON.parse(text, (key: string, value: unknown, context?: { source?: string }) => {
+    if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      if (context?.source && /^-?\d+$/.test(context.source)) return context.source;
+      throw new Error(`Cannot decode integer without precision loss (${key})`);
+    }
+    return value;
+  });
+}
+
 function parseJson(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return undefined; }
 }
@@ -101,11 +112,17 @@ export async function request<T = unknown>(
     checkApiResponse(parseJson(text));
     throw new BijiApiError(`${method} ${path} → HTTP ${resp.status}`, resp.status);
   }
+  if (resp.status === 204 && !text) return undefined as T;
+  let result: unknown;
   try {
-    return JSON.parse(text) as T;
-  } catch {
-    return text as unknown as T;
+    result = decodeApiJson(text);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    if (path.endsWith("/original") && !/^\s*(?:<(!doctype|html)|[\[{])/i.test(text)) return text as T;
+    throw new BijiApiError("Expected a JSON response from Get笔记");
   }
+  checkApiResponse(result);
+  return result as T;
 }
 
 export interface SseNoteInfo {
@@ -125,6 +142,8 @@ export interface SseResult {
 
 export interface SseOptions {
   signal?: AbortSignal;
+  client_note_id?: string;
+  onSubmitting?: () => void;
   /** Checkpoint the assigned note before processing the rest of a long stream. */
   onNoteId?: (id: string) => void;
   /** Called for every content chunk as it arrives — enables real-time streaming UX. */
@@ -143,10 +162,17 @@ export async function requestSSE(
 ): Promise<SseResult> {
   await ensureFreshToken();
   const url = `${baseUrl}${path}`;
+  options.signal?.throwIfAborted();
+  options.onSubmitting?.();
+  const chat = path === "/yoda/web/v1/chats/stream";
   const resp = await fetch(url, {
     method: "POST",
     signal: options.signal,
-    headers: { ...buildHeaders(baseUrl), Accept: "text/event-stream", Connection: "keep-alive" },
+    headers: {
+      ...buildHeaders(baseUrl, chat ? { "Xi-App-Client-Source": "getnote", "Xi-Client-Source": "web" } : undefined),
+      Accept: "text/event-stream",
+      Connection: "keep-alive",
+    },
     body: JSON.stringify(body),
   });
 
@@ -205,6 +231,14 @@ export async function requestSSE(
     if (typeof parsed.msg_type === "number") {
       hasBijiFormat = true;
       const msg = parsed.data?.msg;
+      if (chat && (parsed.msg_type === 8 || parsed.msg_type === 30009)) {
+        throw new BijiApiError("Chat response unavailable", parsed.msg_type);
+      }
+      if (chat && (parsed.msg_type === 1 || parsed.msg_type === 2) && typeof msg === "string") {
+        content += msg;
+        options.onChunk?.(msg);
+        return;
+      }
       const inner = typeof msg === "string" ? parseJson(msg) : msg;
       checkApiResponse(inner, id);
       if (parsed.msg_type === -1) {

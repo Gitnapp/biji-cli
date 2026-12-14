@@ -29,16 +29,12 @@ export function registerGetCommand(program: Command): void {
         return;
       }
       const res = await getNoteFromLegacy(id);
-      if (opts.json) {
-        console.log(JSON.stringify(res, null, 2));
-        return;
-      }
       const cRaw = res?.c as Record<string, unknown> | undefined;
       const note = (cRaw?.data as Record<string, unknown> | undefined) ?? cRaw;
       if (!note || !note.note_id) {
-        console.error("Note not found.");
-        process.exit(1);
+        throw new Error("Note not found.");
       }
+      if (opts.json) return void console.log(JSON.stringify(res, null, 2));
       if (opts.contentOnly) {
         process.stdout.write((note.content as string) ?? "");
         return;

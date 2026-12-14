@@ -169,12 +169,12 @@ export async function listAllKbTopicResources(
   for (const dir of queue) {
     for await (const { items, subdirs } of resourcePages(topicIdAlias, dir, options)) {
       pagesFetched++;
-      resources.push(...items);
+      for (const item of items) resources.push(item.directory_id == null ? { ...item, directory_id: dir } : item);
       for (const child of subdirs) {
         const id = String(child.id);
         if (seen.has(id)) continue;
         seen.add(id);
-        directories.push(child);
+        directories.push({ ...child, parent_id: dir });
         if (options.recursive) queue.push(id);
       }
     }
@@ -213,7 +213,7 @@ export interface CreateMarkdownNoteInput {
   title?: string;
   topic_id?: string;
   topic_directory_id?: string;
-  /** Sent as-is when provided; omitted from the body otherwise. */
+  /** Manual tag names, omitted when not supplied. */
   tags?: string[];
 }
 
@@ -226,7 +226,7 @@ export async function createMarkdownNote(input: CreateMarkdownNoteInput): Promis
     note_type: "plain_text",
     source: "web",
   };
-  if (input.tags !== undefined) body.tags = input.tags;
+  if (input.tags !== undefined) body.tags = input.tags.map((name) => ({ id: "0", name, type: "manual" }));
   if (input.topic_id) body.topic_id = input.topic_id;
   if (input.topic_directory_id) body.topic_directory_id = input.topic_directory_id;
   const apiPath = input.topic_id ? "/voicenotes/web/topics/notes" : "/voicenotes/web/notes";
@@ -255,6 +255,8 @@ export interface AnalyzeLinkOptions extends SseOptions {
 
 export async function analyzeLink(url: string, options: AnalyzeLinkOptions = {}): Promise<AnalyzeLinkResult> {
   const sdkOptions: AiAnalyzeLinkOptions = {
+    client_note_id: options.client_note_id,
+    onSubmitting: options.onSubmitting,
     prompt: options.prompt,
     topic_id: options.topic_id,
     topic_directory_id: options.topic_directory_id,
@@ -354,6 +356,8 @@ export async function uploadLocalMedia(
   opts.signal?.throwIfAborted();
 
   const sseOpts = {
+    client_note_id: opts.client_note_id,
+    onSubmitting: opts.onSubmitting,
     prompt: opts.prompt,
     topic_id: opts.topic_id,
     topic_directory_id: opts.topic_directory_id,

@@ -4,6 +4,71 @@ import * as api from "@gitnapp/biji-client";
 import { json } from "../respond.js";
 
 export function register(server: McpServer): void {
+  server.tool(
+    "search_kb_catalog",
+    "Search names and note previews in a managed knowledge base.",
+    {
+      topic: z.string(),
+      query: z.string(),
+      directory: z.string().optional(),
+      recursive: z.boolean().optional(),
+      type: z.enum(["all", "file", "note"]).optional(),
+    },
+    async ({ topic, query, ...opts }) => json(await api.searchLibrary(topic, query, opts)),
+  );
+  server.tool(
+    "download_kb_files",
+    "Download permitted originals without overwriting files. Preview by default.",
+    {
+      topic: z.string(),
+      out: z.string().min(1),
+      ids: z.array(z.string()).min(1).optional(),
+      limit: z.number().int().positive().optional(),
+      directory: z.string().optional(),
+      recursive: z.boolean().optional(),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ topic, dry_run, ...opts }) => json(await api.downloadLibrary(topic, { ...opts, dryRun: dry_run })),
+  );
+  server.tool(
+    "move_topic_directory",
+    "Move a folder within a managed topic. Preview the IDs by default.",
+    {
+      topic: z.string(),
+      id: z.string(),
+      parent: z.string(),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ topic, id, parent, dry_run }) =>
+      json(await api.changeFolder(topic, "move", { id, parent, dryRun: dry_run })),
+  );
+  server.tool(
+    "upload_kb_document",
+    "Upload a file to a knowledge base. Preview locally by default.",
+    {
+      topic: z.string(),
+      file: z.string(),
+      directory: z.string().optional(),
+      openapi: z.boolean().optional(),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ topic, file, directory, openapi, dry_run }) =>
+      json(await api.uploadDocument(topic, file, { directory, openapi, dryRun: dry_run })),
+  );
+  server.tool(
+    "recognize_images",
+    "Recognize images into a note. Preview by default, live calls use quota.",
+    {
+      files: z.array(z.string()).min(1).max(10),
+      topic: z.string().optional(),
+      directory: z.string().optional(),
+      ocr: z.boolean().optional(),
+      prompt: z.string().optional(),
+      openapi: z.boolean().optional(),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ files, dry_run, ...options }) => json(await api.recognizeImages(files, { ...options, dryRun: dry_run })),
+  );
   // ──────────────────── Topics (Notebooks) Tools ────────────────────
 
   server.tool("list_topics", "List all topics/notebooks", {}, async () => {
@@ -129,23 +194,26 @@ export function register(server: McpServer): void {
     "edit_topic_directory",
     "Rename a directory in a topic",
     {
+      topic_id: z.string().optional().describe("Owning topic ID or alias"),
       directory_id: z.string().describe("Directory ID"),
       name: z.string().describe("New directory name"),
     },
-    async ({ directory_id, name }) => {
+    async ({ directory_id, name, topic_id }) => {
+      if (topic_id) return json(await api.changeFolder(topic_id, "rename", { id: directory_id, name }));
       const res = await api.editTopicDirectory(directory_id, name);
       return json(res);
-    }
+    },
   );
 
   server.tool(
     "delete_topic_directory",
     "Delete a directory from a topic",
-    { directory_id: z.string().describe("Directory ID") },
-    async ({ directory_id }) => {
+    { directory_id: z.string().describe("Directory ID"), topic_id: z.string().optional() },
+    async ({ directory_id, topic_id }) => {
+      if (topic_id) return json(await api.changeFolder(topic_id, "delete", { id: directory_id }));
       const res = await api.deleteTopicDirectory(directory_id);
       return json(res);
-    }
+    },
   );
 
   // ──────────────────── AI: Knowledge Base ────────────────────

@@ -9,6 +9,7 @@ import {
   editTopic,
   importNotesToTopic,
   listAllKbManagedTopics,
+  libraryFilters,
   listAllKbTopicResources,
   listKbManagedTopics,
   listKbTopicResources,
@@ -19,6 +20,8 @@ import {
   type KbResourceEntry,
 } from "@gitnapp/biji-client";
 import { readStdin } from "../io.js";
+import { registerDocuments } from "./ingest.js";
+import { registerFolders, libraryOptions } from "./folders.js";
 import { selectParseOutput, parseChunkHandler, printParseContent } from "../parse-output.js";
 
 function assertBijiOk(res: { h?: { c?: number; e?: string }; msg?: string } | undefined, action: string): void {
@@ -50,7 +53,9 @@ function explicitResources(ids: string[]) {
 }
 
 export function registerKbCommand(program: Command): void {
-  const kb = program.command("kb").description("Knowledge-base (知识库) topics: list / create / edit / delete / resources / add / link");
+  const kb = program.command("kb").description("Knowledge bases, directories, resources, file uploads and downloads");
+  registerDocuments(kb);
+  registerFolders(kb);
 
   kb.command("list")
     .description("List your KB topics (the ones shown in biji.com 知识库 sidebar)")
@@ -142,52 +147,73 @@ export function registerKbCommand(program: Command): void {
       console.log(`Deleted KB topic「${meta.name}」 (${alias}, id=${meta.topic_id}).`);
     });
 
-  kb.command("resources <topicIdAlias>")
-    .description("List resources inside a KB topic's directory (use --all to fetch all pages, --recursive to include subdirectories)")
+  libraryOptions(kb.command("resources <topicIdAlias>"))
+    .description(
+      "List resources inside a KB topic's directory (use --all to fetch all pages, --recursive to include subdirectories)",
+    )
     .option("--page <n>", "page number (ignored when --all or --recursive is set)", "1")
     .option("--all", "fetch all pages automatically")
     .option("-r, --recursive", "recursively fetch all pages across subdirectories (implies --all)")
     .option("--directory <dirId>", "override directory id (defaults to topic root_dir)")
     .option("--json", "raw JSON output")
-    .action(async (alias: string, opts: { page?: string; all?: boolean; recursive?: boolean; directory?: string; json?: boolean }) => {
-      const meta = await resolveKbTopic(alias);
-      const dirId = opts.directory ?? meta.topic_directory_id;
-      const topicAlias = meta.id_alias ?? alias;
-      if (opts.all || opts.recursive) {
-        const result = await listAllKbTopicResources(topicAlias, dirId, { recursive: Boolean(opts.recursive) });
-        if (opts.json) {
+    .action(
+      async (
+        alias: string,
+        opts: {
+          page?: string;
+          all?: boolean;
+          recursive?: boolean;
+          directory?: string;
+          json?: boolean;
+          sort?: string;
+          type?: string;
+        },
+      ) => {
+        const filters = libraryFilters(opts);
+        const meta = await resolveKbTopic(alias);
+        const dirId = opts.directory ?? meta.topic_directory_id;
+        const topicAlias = meta.id_alias ?? alias;
+        if (opts.all || opts.recursive) {
+          const result = await listAllKbTopicResources(topicAlias, dirId, {
+            ...filters,
+            recursive: Boolean(opts.recursive),
+          });
+          if (opts.json) {
+            console.log(
+              JSON.stringify(
+                {
+                  topic: { id: meta.topic_id, id_alias: topicAlias, name: meta.name },
+                  directory_id: dirId,
+                  recursive: Boolean(opts.recursive),
+                  ...result,
+                },
+                null,
+                2,
+              ),
+            );
+            return;
+          }
+          const scope = opts.recursive ? "recursive" : "all pages";
           console.log(
-            JSON.stringify(
-              {
-                topic: { id: meta.topic_id, id_alias: topicAlias, name: meta.name },
-                directory_id: dirId,
-                recursive: Boolean(opts.recursive),
-                ...result,
-              },
-              null,
-              2,
-            ),
+            `Topic: ${meta.name} (dir=${dirId}, ${scope}, ${result.pages_fetched} page(s)) · ${result.total} item(s)`,
           );
+          printResourceList(result.resources);
           return;
         }
-        const scope = opts.recursive ? "recursive" : "all pages";
-        console.log(`Topic: ${meta.name} (dir=${dirId}, ${scope}, ${result.pages_fetched} page(s)) · ${result.total} item(s)`);
-        printResourceList(result.resources);
-        return;
-      }
-      const page = Number(opts.page ?? 1);
-      if (!Number.isSafeInteger(page) || page < 1) throw new Error("--page must be a positive integer");
-      const res = await listKbTopicResources(topicAlias, dirId, { page });
-      checkApiResponse(res);
-      if (opts.json) {
-        console.log(JSON.stringify(res, null, 2));
-        return;
-      }
-      const data = res?.c as { resources?: KbResourceEntry[] } | undefined;
-      const resources = data?.resources ?? [];
-      console.log(`Topic: ${meta.name} (dir=${dirId}) · ${resources.length} item(s)`);
-      printResourceList(resources);
-    });
+        const page = Number(opts.page ?? 1);
+        if (!Number.isSafeInteger(page) || page < 1) throw new Error("--page must be a positive integer");
+        const res = await listKbTopicResources(topicAlias, dirId, { ...filters, page });
+        checkApiResponse(res);
+        if (opts.json) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        const data = res?.c as { resources?: KbResourceEntry[] } | undefined;
+        const resources = data?.resources ?? [];
+        console.log(`Topic: ${meta.name} (dir=${dirId}) · ${resources.length} item(s)`);
+        printResourceList(resources);
+      },
+    );
 
   kb.command("add <topicIdAlias> [content]")
     .description("Add a plain-text / markdown note into a KB topic. Source priority: arg > -f file > stdin")

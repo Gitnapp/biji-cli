@@ -1,6 +1,25 @@
 # biji-cli
 
-biji.com (Get笔记) 命令行工具 `biji`：终端里写 / 搜 / 改笔记，`biji mcp` 给 AI 客户端当 MCP server。
+用 `biji` 在终端管理得到大脑（Get笔记）的笔记、知识库和订阅。用 `biji mcp` 给 AI 客户端提供同一套工具。
+
+[0.6.0 操作指南](docs/workflows.md) · [功能缺口与进度](docs/progress.md) · [开发约定](AGENTS.md)
+
+```bash
+biji list --sort edited-desc -n 20 --json
+biji tag list --all
+biji search "复盘" --scope all --json
+biji chat "提炼不同观点" --note NOTE_ID --kb TOPIC --dry-run
+biji image ./page.png --ocr --dry-run
+biji kb upload TOPIC ./report.pdf --dry-run
+biji kb dir list TOPIC --recursive
+biji kb download TOPIC --out ./files --recursive --dry-run
+biji backup --out ./archive --limit 10 --dry-run
+biji sync --out ./archive --dry-run
+biji blogger list TOPIC
+biji live list TOPIC
+```
+
+语义搜索和显式 `--openapi` 需要独立的 `BIJI_API_KEY` 和 `BIJI_CLIENT_ID`。默认使用网页账号。问答、图片识别和部分订阅会消耗权益，执行前可先检查 `--dry-run`。查看 [账号接入与各命令的边界](docs/workflows.md)。
 
 ```bash
 npm i -g @gitnapp/biji-cli     # 需要 Node ≥22.13；或下载单文件二进制（见下文）
@@ -16,7 +35,7 @@ npm 上只发布 `@gitnapp/biji-cli` 一个包：它是一个零依赖的单文�
 .
 ├── apps/
 │   ├── cli/            @gitnapp/biji-cli     唯一发布的包：`biji` 命令；src/commands/* 每个子命令一个文件，esbuild 打成 dist/biji.js
-│   └── mcp/            @gitnapp/biji-mcp     (private) MCP server，src/tools/* 按领域分组的 100 个工具，由 `biji mcp` 启动
+│   └── mcp/            @gitnapp/biji-mcp     (private) MCP server，src/tools/* 按领域分组，由 `biji mcp` 启动
 ├── packages/
 │   ├── biji-client/    @gitnapp/biji-client  (private) SDK：client.ts (HTTP/SSE) · auth.ts · api.ts (~117 端点)
 │   │                                         · flows.ts (跨端复用的业务流程) · markdown.ts (md → TipTap)
@@ -223,7 +242,8 @@ biji queue retry --all-failed --batch reading-2026q2
 - 暂停影响同一队列的**所有批次**，已领取的任务继续完成。遇到次数上限 `4001` 会自动暂停，重启后仍有效。未分配笔记 ID 的受限任务回到待处理状态，不消耗本次尝试。确认额度恢复后执行 `biji queue resume`。
 - `--no-daemon` 只禁止此次操作启动新进程，已有进程仍可领取任务。`worker --drain` 在无任务可领且在途任务全部结束时退出。用 `status` 查看最终结果。
 - HTTP 429 和 `40014` 会按 5 秒、10 秒、20 秒逐次退避，最多等待 10 分钟。单任务默认最多尝试 3 次。任务超时（10 分钟）会中止请求并标记失败。发生中断且已拿到笔记 ID 时保留 ID，避免自动重复创建。
-- 每次启动会检查停留在运行状态超过 15 分钟的任务。有笔记 ID 的转为失败，供取回原文。其余回到待处理。
+- 每次启动会检查停留在运行状态超过 15 分钟的任务。已经开始提交的任务会转为失败，保留 ID 或 `submission_unknown` 供核实。其余回到待处理。
+- 提交后断线且尚未收到笔记 ID 时，`submission_unknown` 表示服务端结果未知。批量重试会跳过这类任务。先确认是否已经建笔记，再决定是否按任务 ID 重试。相同任务沿用请求标识，网页服务端能否按该标识去重仍需单独验证。
 - 按完整 URL 或入队时的绝对文件路径去重。待处理、运行中、已完成和已有笔记 ID 的失败任务都能阻止重复提交。`retry --all-failed` 跳过已有笔记 ID 或已重新提交的目标。按任务 ID 显式重试或 `--force` 可能重复建笔记。
 
 #### 按批次取回原文

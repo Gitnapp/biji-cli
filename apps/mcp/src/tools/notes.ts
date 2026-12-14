@@ -4,19 +4,64 @@ import * as api from "@gitnapp/biji-client";
 import { json } from "../respond.js";
 
 export function register(server: McpServer): void {
+  server.tool(
+    "global_search",
+    "Search across notes, files, managed topics, works, chat history and books.",
+    {
+      query: z.string(),
+      scope: z.enum(["all", ...api.scopes]).optional(),
+      limit: z.number().int().positive().max(100).optional(),
+      page: z.number().int().positive().optional(),
+      work_type: z.enum(["work", "seed", "journal", "report"]).optional(),
+    },
+    async ({ query, scope, limit, page, work_type }) =>
+      json(await api.globalSearch(query, { scope, limit, page, workType: work_type })),
+  );
+  server.tool(
+    "semantic_search",
+    "OpenAPI semantic recall. Returns non-exhaustive top results, optionally within one topic.",
+    {
+      query: z.string(),
+      topic_alias: z.string().optional(),
+      top_k: z.number().int().min(1).max(10).optional(),
+    },
+    async ({ query, topic_alias, top_k }) => json(await api.semanticSearch(query, topic_alias, top_k)),
+  );
+  server.tool(
+    "batch_add_note_tags",
+    "Add tags to notes without replacing existing tags. Preview by default.",
+    {
+      note_ids: z.array(z.string()).min(1),
+      tags: z.array(z.string()).min(1),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ note_ids, tags, dry_run }) => json(await api.batchTags(note_ids, { add: tags }, dry_run)),
+  );
   // ──────────────────── Notes Tools ────────────────────
 
   server.tool(
     "list_notes",
-    "List notes with pagination",
+    "List notes. Use cursor, all, type, source or dates to use the filtered catalog. Dates form a half-open interval.",
     {
       page: z.number().optional().default(1).describe("Page number"),
       page_size: z.number().optional().default(20).describe("Items per page"),
+      since: z.string().optional(),
+      until: z.string().optional(),
+      time: z.enum(["created", "edited"]).optional(),
+      sort: z.enum(["created-asc", "created-desc", "edited-asc", "edited-desc"]).optional(),
+      type: z.string().optional(),
+      source: z.string().optional(),
+      cursor: z.string().optional(),
+      all: z.boolean().optional(),
     },
-    async ({ page, page_size }) => {
+    async ({ page, page_size, ...options }) => {
+      if (Object.values(options).some((v) => v !== undefined)) {
+        if (page !== 1) throw new Error("Use cursor instead of page with catalog filters");
+        return json(await api.listCatalog({ ...options, limit: page_size }));
+      }
       const res = await api.listNotes(page, page_size);
       return json(res);
-    }
+    },
   );
 
   server.tool(
@@ -200,8 +245,7 @@ export function register(server: McpServer): void {
       tags: z.array(z.string()).describe("Tag names to add"),
     },
     async ({ note_id, tags }) => {
-      const res = await api.addNoteTags(note_id, tags);
-      return json(res);
+      return json({ note_id, changed: await api.mergeNoteTags(note_id, tags) });
     }
   );
 

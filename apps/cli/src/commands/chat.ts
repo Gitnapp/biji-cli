@@ -1,12 +1,8 @@
 import { Command } from "commander";
 import * as readline from "readline";
-import {
-  createYodaChat,
-  getYodaChatMessages,
-  listYodaChats,
-  yodaChatStream,
-} from "@gitnapp/biji-client";
+import { chatScope, createYodaChat, getYodaChatMessages, listYodaChats, yodaChatStream } from "@gitnapp/biji-client";
 import { readStdin } from "../io.js";
+import { collect } from "./tag.js";
 
 interface YodaSession {
   id: string;
@@ -36,21 +32,12 @@ interface YodaMessagesResp {
   c?: { items?: YodaMessage[]; session?: YodaSession };
 }
 
-interface ChatBaseOptions {
-  notes?: boolean;
-  web?: boolean;
-  dedao?: boolean;
-}
+type ChatBaseOptions = Awaited<ReturnType<typeof chatScope>>;
 
 function buildBody(sessionId: string, question: string, parentId: string, opts: ChatBaseOptions) {
   return {
     mode: "AUTO",
-    notes: { select_all: opts.notes !== false },
-    web: Boolean(opts.web),
-    dedao: Boolean(opts.dedao),
-    study: false,
-    topics: {},
-    selected_resources: [] as unknown[],
+    ...opts,
     parent_id: parentId,
     question,
     action: "next",
@@ -87,7 +74,6 @@ async function getLastAssistantMessageId(sessionId: string): Promise<string> {
 async function ask(sessionId: string, question: string, parentId: string, opts: ChatBaseOptions, stream: boolean): Promise<string> {
   const body = buildBody(sessionId, question, parentId, opts);
   const r = await yodaChatStream(body, stream ? { onChunk: (t) => process.stdout.write(t) } : undefined);
-  if (!stream) process.stdout.write(r.content);
   return r.content;
 }
 
@@ -120,29 +106,56 @@ export function registerChatCommand(program: Command): void {
     .option("--no-notes", "disable note RAG (notes.select_all)")
     .option("--web", "enable web search")
     .option("--dedao", "enable Dedao knowledge base")
-    .action(async (
-      message: string | undefined,
-      opts: { session?: string; new?: boolean; notes?: boolean; web?: boolean; dedao?: boolean },
-    ) => {
-      const piped = await readStdin();
-      const text = (message ?? piped).trim();
-      const { sessionId, reused } = await ensureSession({ session: opts.session, new: opts.new });
-      if (!opts.session && reused) console.error(`(reusing recent session ${sessionId})`);
-      if (!reused) console.error(`(new session ${sessionId})`);
+    .option("--note <id>", "restrict to a note ID or slug (repeatable)", collect)
+    .option("--kb <alias>", "restrict to a managed knowledge base (repeatable)", collect)
+    .option("--topic <alias>", "alias of --kb (repeatable)", collect)
+    .option("--scholar", "include literature search")
+    .option("--dry-run", "resolve the scope by read-only lookups without creating a chat")
+    .option("--json", "return one complete answer, session and scope as JSON")
+    .action(
+      async (
+        message: string | undefined,
+        opts: {
+          session?: string;
+          new?: boolean;
+          notes?: boolean;
+          web?: boolean;
+          dedao?: boolean;
+          note?: string[];
+          kb?: string[];
+          topic?: string[];
+          scholar?: boolean;
+          dryRun?: boolean;
+          json?: boolean;
+        },
+      ) => {
+        if (opts.session && opts.new) throw new Error("Choose --session or --new");
+        const text = (message ?? (await readStdin())).trim();
+        const topics = [...(opts.kb ?? []), ...(opts.topic ?? [])];
+        const scope = await chatScope({ ...opts, noteIds: opts.note, topicAliases: topics });
+        const fresh = !!(opts.new || opts.note?.length || topics.length);
+        if (opts.dryRun)
+          return void console.log(JSON.stringify({ scope, new_session: fresh && !opts.session }, null, 2));
+        if (!text && (opts.json || !process.stdin.isTTY)) throw new Error("Pass a question or pipe text to stdin");
+        const { sessionId, reused } = await ensureSession({ session: opts.session, new: fresh });
+        if (!opts.json && !opts.session && reused) console.error(`(reusing recent session ${sessionId})`);
+        if (!opts.json && !reused) console.error(`(new session ${sessionId})`);
 
-      if (!text) {
-        if (process.stdin.isTTY) {
-          await repl(sessionId, opts);
-        } else {
-          console.error("No message provided. Use: biji chat \"<message>\" or pipe text to stdin.");
-          process.exit(1);
+        if (!text) {
+          if (process.stdin.isTTY) {
+            await repl(sessionId, scope);
+          } else {
+            console.error('No message provided. Use: biji chat "<message>" or pipe text to stdin.');
+            process.exit(1);
+          }
+          return;
         }
-        return;
-      }
-      const parentId = reused ? await getLastAssistantMessageId(sessionId) : "";
-      await ask(sessionId, text, parentId, opts, true);
-      process.stdout.write(`\n\n[session: ${sessionId}]\n`);
-    });
+        const parentId = reused ? await getLastAssistantMessageId(sessionId) : "";
+        const answer = await ask(sessionId, text, parentId, scope, !opts.json);
+        if (opts.json) return void console.log(JSON.stringify({ session_id: sessionId, answer, scope }, null, 2));
+        process.stdout.write(`\n\n[session: ${sessionId}]\n`);
+      },
+    );
 
   chat
     .command("list")

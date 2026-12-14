@@ -18,11 +18,11 @@ function snippet(s: string | undefined, max = 80): string {
   return flat.length > max ? flat.slice(0, max) + "…" : flat;
 }
 
-async function fetchRecyclePage(page: number, limit: number) {
+async function fetchRecyclePage(page: number, limit: number, search?: string) {
   let sinceId = "";
   let res: { c?: { list?: RecycledNote[]; total_items?: number; has_more?: boolean } } = {};
   for (let i = 0; i < page; i++) {
-    res = (await listRecycledNotes({ limit, sinceId, range: 1 })) as typeof res;
+    res = (await listRecycledNotes({ limit, sinceId, range: 1, search })) as typeof res;
     const items = res.c?.list ?? [];
     sinceId = items[items.length - 1]?.note_id ?? "";
     if (!sinceId) break;
@@ -40,11 +40,12 @@ export function registerRecycleCommand(program: Command): void {
     .description("List notes in the recycle bin")
     .option("-n, --limit <num>", "page size", "20")
     .option("-p, --page <num>", "page number", "1")
+    .option("--query <text>", "search deleted notes")
     .option("--json", "output raw API response")
-    .action(async (opts: { limit: string; page: string; json?: boolean }) => {
+    .action(async (opts: { limit: string; page: string; query?: string; json?: boolean }) => {
       const limit = Number(opts.limit);
       const page = Number(opts.page);
-      const res = await fetchRecyclePage(page, limit);
+      const res = await fetchRecyclePage(page, limit, opts.query);
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -58,7 +59,9 @@ export function registerRecycleCommand(program: Command): void {
       console.log(`Recycle bin: ${total} total (showing ${items.length}):\n`);
       for (const n of items) {
         console.log(`• ${n.title || "(untitled)"}`);
-        console.log(`  ${n.note_id || ""}  ${n.prime_id ? `[${n.prime_id}]  ` : ""}${n.delete_time || n.update_time || n.updated_at || n.created_at || ""}`);
+        console.log(
+          `  ${n.note_id || ""}  ${n.prime_id ? `[${n.prime_id}]  ` : ""}${n.delete_time || n.update_time || n.updated_at || n.created_at || ""}`,
+        );
         const body = snippet(n.content);
         if (body) console.log(`  ${body}`);
         console.log("");

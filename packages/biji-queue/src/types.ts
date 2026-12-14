@@ -18,6 +18,8 @@ export interface UploadPayload {
 export type JobPayload = LinkPayload | UploadPayload;
 
 export interface JobResult {
+  submission_unknown?: boolean;
+  client_note_id?: string;
   note_id?: string;
   title?: string;
   link_title?: string;

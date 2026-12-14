@@ -187,7 +187,7 @@ export async function getTagNotes(tagId: string, page = 1, pageSize = 20) {
 export async function createTag(name: string, noteIds?: string[]) {
   return request(NOTES_API, "/voicenotes/web/tags", {
     method: "POST",
-    body: { name, note_ids: noteIds || [] },
+    body: { name, type: "manual", visible: true, note_ids: noteIds || [] },
   });
 }
 
@@ -268,31 +268,45 @@ export async function getTopicsByNote(noteId: string) {
 
 // ──────────────────── Topic Directories ────────────────────
 
-export async function createTopicDirectory(topicId: string, name: string, parentId?: string) {
+export async function createTopicDirectory(topicId: string | number, name: string, parentId?: string | number) {
   return request(OPEN_API, "/v1/web/topic/directory/create", {
     method: "POST",
     body: { topic_id: topicId, name, parent_id: parentId },
   });
 }
 
-export async function editTopicDirectory(directoryId: string, name: string) {
+export async function editTopicDirectory(
+  directoryId: string | number,
+  name?: string,
+  topicId?: number,
+  parentId?: number,
+) {
   return request(OPEN_API, "/v1/web/topic/directory/edit", {
     method: "POST",
-    body: { id: directoryId, name },
+    body: { id: directoryId, name, topic_id: topicId, parent_id: parentId },
   });
 }
 
-export async function deleteTopicDirectory(directoryId: string) {
+export async function deleteTopicDirectory(directoryId: string | number, topicId?: number) {
   return request(OPEN_API, "/v1/web/topic/directory/delete", {
-    method: "POST",
-    body: { id: directoryId },
+    method: "DELETE",
+    body: { id: directoryId, topic_id: topicId },
   });
 }
 
-export async function moveToDirectory(resourceIds: string[], directoryId: string) {
+export async function moveToDirectory(
+  resourceIds: (string | number)[],
+  directoryId: string | number,
+  topicId?: number,
+) {
   return request(OPEN_API, "/v1/web/topic/resource/move/directory", {
-    method: "POST",
-    body: { resource_ids: resourceIds, directory_id: directoryId },
+    method: "PUT",
+    body: {
+      resource_ids: resourceIds,
+      resource_id: resourceIds.length === 1 ? resourceIds[0] : undefined,
+      directory_id: directoryId,
+      topic_id: topicId,
+    },
   });
 }
 
@@ -641,7 +655,9 @@ export async function getYodaChatEntry(upstream: string, id?: string) {
 }
 
 export async function yodaChatStream(body: Record<string, unknown>, options?: SseOptions): Promise<SseResult> {
-  return requestSSE(YODA_API, "/yoda/web/v1/chats/stream", body, options);
+  const result = await requestSSE("https://yoda-sse.biji.com", "/yoda/web/v1/chats/stream", body, options);
+  if (!result.content.trim()) throw new Error("Chat returned no answer");
+  return result;
 }
 
 export async function stopYodaChatStream(sessionId: string, messageId: string) {

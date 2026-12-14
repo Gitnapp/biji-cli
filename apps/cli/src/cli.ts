@@ -5,6 +5,8 @@ import { registerAuthCommands } from "./commands/auth.js";
 import { registerWriteCommand } from "./commands/write.js";
 import { registerLinkCommand } from "./commands/link.js";
 import { registerSearchCommand } from "./commands/search.js";
+import { registerListCommand } from "./commands/list.js";
+import { registerTagCommand } from "./commands/tag.js";
 import { registerEditCommand } from "./commands/edit.js";
 import { registerGetCommand } from "./commands/get.js";
 import { registerRmCommand } from "./commands/rm.js";
@@ -12,8 +14,11 @@ import { registerChatCommand } from "./commands/chat.js";
 import { registerRecycleCommand } from "./commands/recycle.js";
 import { registerKbCommand } from "./commands/kb.js";
 import { registerUploadCommand } from "./commands/upload.js";
+import { registerImages } from "./commands/ingest.js";
 import { registerExportCommand } from "./commands/export.js";
 import { registerQueueCommand } from "./commands/queue.js";
+import { registerBackupCommand } from "./commands/backup.js";
+import { registerSubscriptions } from "./commands/subscriptions.js";
 import { registerDoctorCommand } from "./commands/doctor.js";
 import { registerSetupCommand } from "./commands/setup.js";
 import { registerAiCommand, printAiGuide } from "./commands/ai.js";
@@ -31,7 +36,7 @@ if (process.argv.slice(2)[0] === "--ai") {
 const program = new Command();
 program
   .name("biji")
-  .description("CLI for Get笔记 (biji.com): write / link / search / edit / queue / MCP server")
+  .description("得到大脑 (Get笔记) — notes, search, chat, KB, backup, subscriptions and MCP")
   .version(VERSION)
   .option("--ai", "print an AI-agent oriented usage guide and exit");
 
@@ -41,6 +46,8 @@ registerAuthCommands(program);
 registerWriteCommand(program);
 registerLinkCommand(program);
 registerSearchCommand(program);
+registerListCommand(program);
+registerTagCommand(program);
 registerEditCommand(program);
 registerGetCommand(program);
 registerRmCommand(program);
@@ -48,8 +55,11 @@ registerChatCommand(program);
 registerRecycleCommand(program);
 registerKbCommand(program);
 registerUploadCommand(program);
+registerImages(program);
 registerExportCommand(program);
 registerQueueCommand(program);
+registerBackupCommand(program);
+registerSubscriptions(program);
 registerDoctorCommand(program);
 registerSetupCommand(program);
 registerAiCommand(program);
