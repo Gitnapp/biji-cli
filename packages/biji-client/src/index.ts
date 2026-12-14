@@ -13,4 +13,5 @@ export * from "./chat-scope.js";
 export * from "./transfers.js";
 export * from "./knowledge.js";
 export * from "./local-files.js";
+export * from "./backup.js";
 export * from "./markdown.js";

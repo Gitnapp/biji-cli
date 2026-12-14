@@ -57,6 +57,9 @@ export function boundary(value: string | undefined, fallback: number): number {
 }
 
 export interface CatalogOptions {
+  /** Backup uses a bounded projection to avoid retaining full list previews. */
+  compact?: boolean;
+  maxItems?: number;
   all?: boolean;
   limit?: number;
   cursor?: string;
@@ -113,7 +116,7 @@ export async function listCatalog(options: CatalogOptions = {}) {
     if (cursor) cursors.add(cursor);
     const response = await request(LEGACY_API, "/voicenotes/web/notes/list", {
       params: {
-        limit: all ? limit : limit - items.length,
+        limit: options.maxItems ? Math.min(limit, options.maxItems - items.length) : all ? limit : limit - items.length,
         cursor,
         sort: sorts[sort],
         category: categories[type],
@@ -136,7 +139,34 @@ export async function listCatalog(options: CatalogOptions = {}) {
         if (time === date && (ascending ? when >= until : when < since)) reachedEnd = true;
         continue;
       }
-      items.push({ ...item, note_id: id });
+      if (options.maxItems && items.length >= options.maxItems) throw new Error("Server exceeded requested list size");
+      if (options.compact) {
+        const {
+          title,
+          note_type,
+          created_at,
+          edit_time,
+          updated_at,
+          version,
+          tags,
+          parent_id,
+          timestamps,
+          update_time,
+        } = item;
+        items.push({
+          note_id: id,
+          title,
+          note_type,
+          created_at,
+          edit_time,
+          updated_at,
+          version,
+          tags,
+          parent_id,
+          timestamps,
+          update_time,
+        });
+      } else items.push({ ...item, note_id: id });
     }
     const more = flag(data.has_more);
     const next = String(data.next_cursor ?? "");
@@ -146,7 +176,7 @@ export async function listCatalog(options: CatalogOptions = {}) {
     }
     if (!next || cursors.has(next) || !list.length) throw new Error("Note pagination stalled");
     cursor = next;
-    if (!all && items.length >= limit) break;
+    if ((!all && items.length >= limit) || (options.maxItems && items.length >= options.maxItems)) break;
   }
   items.sort((a, b) => (dates[date](a) - dates[date](b)) * (ascending ? 1 : -1));
   return { items, count: items.length, pages, total_items: total, has_more: !!cursor, next_cursor: cursor ?? null };
