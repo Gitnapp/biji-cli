@@ -4,6 +4,19 @@ import * as api from "@gitnapp/biji-client";
 import { json } from "../respond.js";
 
 export function register(server: McpServer): void {
+  server.tool(
+    "backup_library",
+    "One-way backup or incremental sync. Preview by default. Retain local revisions, never propagate deletion.",
+    {
+      out: z.string().min(1),
+      topic: z.string().min(1).optional(),
+      limit: z.number().int().positive().optional(),
+      originals: z.boolean().optional(),
+      attachments: z.boolean().optional(),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ dry_run, ...opts }) => json(await api.backupLibrary({ ...opts, dryRun: dry_run })),
+  );
   const subscription = { kind: z.enum(["blogger", "live"]), topic: z.string().min(1), openapi: z.boolean().optional() };
   server.tool(
     "kb_subscriptions",
