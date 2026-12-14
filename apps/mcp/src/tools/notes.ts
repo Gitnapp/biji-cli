@@ -8,15 +8,27 @@ export function register(server: McpServer): void {
 
   server.tool(
     "list_notes",
-    "List notes with pagination",
+    "List notes. Use cursor, all, type, source or dates to use the filtered catalog. Dates form a half-open interval.",
     {
       page: z.number().optional().default(1).describe("Page number"),
       page_size: z.number().optional().default(20).describe("Items per page"),
+      since: z.string().optional(),
+      until: z.string().optional(),
+      time: z.enum(["created", "edited"]).optional(),
+      sort: z.enum(["created-asc", "created-desc", "edited-asc", "edited-desc"]).optional(),
+      type: z.string().optional(),
+      source: z.string().optional(),
+      cursor: z.string().optional(),
+      all: z.boolean().optional(),
     },
-    async ({ page, page_size }) => {
+    async ({ page, page_size, ...options }) => {
+      if (Object.values(options).some((v) => v !== undefined)) {
+        if (page !== 1) throw new Error("Use cursor instead of page with catalog filters");
+        return json(await api.listCatalog({ ...options, limit: page_size }));
+      }
       const res = await api.listNotes(page, page_size);
       return json(res);
-    }
+    },
   );
 
   server.tool(
