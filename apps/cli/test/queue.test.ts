@@ -36,6 +36,7 @@ function sandbox(t: TestContext) {
         return Response.json({ error: "too many requests" }, { status: 429 });
       }
       if (source.endsWith("/missing")) return new Response("");
+      if (source.endsWith("/rejected")) return Response.json({ code: 40003 });
       const id = source.split("/").pop();
       const start = { msg_type: -1, data: { note_id: /^\\d+$/.test(id) ? id : "123" } };
       if (source.endsWith("/timeout") || source.endsWith("/crash")) {
@@ -254,7 +255,7 @@ test("HTTP 429 keeps its backoff and retry budget instead of pausing the queue",
 
 test("bulk retry stays in its batch and respects jobs already resubmitted", (t) => {
   const { ok, json } = sandbox(t);
-  const a = "https://example.test/a/missing", b = "https://example.test/b/missing";
+  const a = "https://example.test/a/rejected", b = "https://example.test/b/rejected";
   const add = ["--max-attempts", "1", "--no-daemon", "--batch"];
   json("add", a, ...add, "A");
   json("add", b, ...add, "B");

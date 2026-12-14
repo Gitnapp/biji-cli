@@ -252,6 +252,17 @@ export function claimNext(): Job | null {
 }
 
 /** A worker can die after the remote write but before the summary finishes. */
+export function checkpointSubmission(id: string, clientNoteId: string): void {
+  const result = { submission_unknown: true, client_note_id: clientNoteId };
+  db().prepare("UPDATE jobs SET result=? WHERE id=? AND status='running'").run(JSON.stringify(result), id);
+}
+
+export function markUncertain(id: string, error: string): void {
+  db()
+    .prepare("UPDATE jobs SET status='failed', error=?, finished_at=? WHERE id=? AND status='running'")
+    .run("Submission not confirmed. Check for an existing note before retrying. " + error, Date.now(), id);
+}
+
 export function checkpointNote(id: string, noteId: string): void {
   db().prepare("UPDATE jobs SET result=? WHERE id=? AND status='running'").run(JSON.stringify({ note_id: noteId }), id);
 }
@@ -264,9 +275,7 @@ export function finishJob(id: string, result: JobResult): void {
 
 export function failJob(id: string, error: string, retry: boolean, noteId?: string): void {
   if (retry) {
-    db().prepare(
-      "UPDATE jobs SET status='pending', error=?, started_at=NULL WHERE id=?",
-    ).run(error, id);
+    db().prepare("UPDATE jobs SET status='pending', error=?, result=NULL, started_at=NULL WHERE id=?").run(error, id);
   } else {
     db().prepare(
       "UPDATE jobs SET status='failed', error=?, result=?, finished_at=? WHERE id=?",
@@ -281,7 +290,7 @@ export function pauseForQuota(id: string, error: string, noteId?: string): void 
     pauseQueue("quota");
     if (noteId) return failJob(id, error, false, noteId);
     d.prepare(
-      "UPDATE jobs SET status='pending', attempt=attempt-1, started_at=NULL, error=? WHERE id=? AND status='running'",
+      "UPDATE jobs SET status='pending', attempt=attempt-1, result=NULL, started_at=NULL, error=? WHERE id=? AND status='running'",
     ).run(error, id);
   });
 }
@@ -295,14 +304,16 @@ export function pauseForQuota(id: string, error: string, noteId?: string): void 
  */
 export function resetStuckRunning(stuckThresholdMs: number): number {
   const cutoff = Date.now() - stuckThresholdMs;
-  return db().prepare(
-    `UPDATE jobs SET
+  return db()
+    .prepare(
+      `UPDATE jobs SET
        status=CASE WHEN result IS NULL THEN 'pending' ELSE 'failed' END,
        started_at=CASE WHEN result IS NULL THEN NULL ELSE started_at END,
        finished_at=CASE WHEN result IS NULL THEN NULL ELSE ? END,
-       error=CASE WHEN result IS NULL THEN error ELSE 'Worker interrupted after note creation; recover with get --original' END
+       error=CASE WHEN result IS NULL THEN error ELSE 'Worker interrupted during submission. Check for an existing note before retrying.' END
      WHERE status='running' AND (started_at IS NULL OR started_at < ?)`,
-  ).run(Date.now(), cutoff).changes as number;
+    )
+    .run(Date.now(), cutoff).changes as number;
 }
 
 export interface CountsByStatus {

@@ -22,6 +22,19 @@ const note = {
   version: 7,
 };
 
+test("unknown submissions stay out of bulk retry and explicit retries preserve the operation ID", (t) => {
+  const { run } = session(t);
+  const id = run(["queue", "add", "https://example.test/lost", "--no-daemon", "--json"]).json().ids[0];
+  const attempt = run(["queue", "worker", "--drain"], [{ transportError: true }]);
+  assert.equal(attempt.calls.length, 1);
+  assert.equal(JSON.parse(run(["queue", "show", id]).stdout).result.submission_unknown, true);
+  assert.equal(run(["queue", "retry", "--all-failed", "--no-daemon", "--json"]).json().requeued, 0);
+  assert.equal(run(["queue", "retry", id, "--no-daemon", "--json"]).json().requeued, 1);
+  const next = run(["queue", "worker", "--drain"], [{ transportError: true }]);
+  assert.match(attempt.calls[0].body.client_note_id, /^[a-f0-9-]{36}$/);
+  assert.equal(next.calls[0].body.client_note_id, attempt.calls[0].body.client_note_id);
+});
+
 test("append preserves original TipTap nodes and title-only updates do not start an editor", (t) => {
   const { run } = session(t);
   const first = run(["edit", "123", "--append", "extra"], [ok({ data: note }), ok(note)]);

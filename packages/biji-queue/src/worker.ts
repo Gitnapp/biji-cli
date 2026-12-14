@@ -1,5 +1,16 @@
 import { BijiApiError, type SseOptions } from "@gitnapp/biji-client";
-import { checkpointNote, claimNext, counts, failJob, finishJob, pauseForQuota, resetStuckRunning } from "./store.js";
+import { createHash } from "node:crypto";
+import {
+  checkpointNote,
+  checkpointSubmission,
+  claimNext,
+  counts,
+  failJob,
+  finishJob,
+  markUncertain,
+  pauseForQuota,
+  resetStuckRunning,
+} from "./store.js";
 import { runLinkJob, runUploadJob } from "./runners.js";
 import type { Job, JobResult, LinkPayload, UploadPayload } from "./types.js";
 
@@ -22,6 +33,22 @@ async function executeJob(job: Job, opts: SseOptions): Promise<JobResult> {
 }
 
 async function processOne(job: Job): Promise<void> {
+  // Stable even for old rows and explicit retries. A forced new job gets a different ID.
+  const hex = createHash("sha256")
+    .update("biji:" + job.id)
+    .digest("hex");
+  const clientId = [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    "4" + hex.slice(13, 16),
+    "a" + hex.slice(17, 20),
+    hex.slice(20, 32),
+  ].join("-");
+  let submitted = false;
+  const onSubmitting = () => {
+    checkpointSubmission(job.id, clientId);
+    submitted = true;
+  };
   const label = `[${job.id}] ${job.kind}`;
   log(`${label} START attempt=${job.attempt}/${job.max_attempts}`);
   const controller = new AbortController();
@@ -39,8 +66,10 @@ async function processOne(job: Job): Promise<void> {
     }, JOB_TIMEOUT_MS);
   });
   try {
-    const result = await Promise.race([executeJob(job, { signal: controller.signal, onNoteId }), timeout])
-      .finally(() => clearTimeout(timer));
+    const result = await Promise.race([
+      executeJob(job, { signal: controller.signal, onNoteId, onSubmitting, client_note_id: clientId }),
+      timeout,
+    ]).finally(() => clearTimeout(timer));
     finishJob(job.id, result);
     log(`${label} OK note_id=${result.note_id ?? "—"} title="${(result.title ?? "—").slice(0, 60)}"`);
   } catch (e) {
@@ -51,14 +80,24 @@ async function processOne(job: Job): Promise<void> {
       log(`${label} PAUSED: usage limit (4001). Run biji queue resume once quota is available.`);
       return;
     }
+    if (
+      submitted &&
+      !noteId &&
+      (!(e instanceof BijiApiError) || !e.code || e.code === 408 || (e.code >= 500 && e.code < 600))
+    ) {
+      markUncertain(job.id, msg);
+      log(`${label} FAIL: unknown submission outcome, check before retrying`);
+      return;
+    }
     if (noteId || controller.signal.aborted) {
       failJob(job.id, msg, false, noteId);
       log(`${label} FAIL: ${noteId ? "note_id=" + noteId : "timeout"}; skipping automatic retry`);
       return;
     }
-    const isRateLimit = e instanceof BijiApiError
-      ? e.code === 40014 || e.code === 429
-      : /\b40014\b|rate.?limit|too many request/i.test(msg);
+    const isRateLimit =
+      e instanceof BijiApiError
+        ? e.code === 40014 || e.code === 429
+        : /\b40014\b|rate.?limit|too many request/i.test(msg);
     if (isRateLimit && job.attempt < job.max_attempts) {
       const wait = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (job.attempt - 1));
       log(`${label} RATE_LIMIT — sleeping ${wait}ms before requeue`);

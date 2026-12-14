@@ -255,6 +255,8 @@ export interface AnalyzeLinkOptions extends SseOptions {
 
 export async function analyzeLink(url: string, options: AnalyzeLinkOptions = {}): Promise<AnalyzeLinkResult> {
   const sdkOptions: AiAnalyzeLinkOptions = {
+    client_note_id: options.client_note_id,
+    onSubmitting: options.onSubmitting,
     prompt: options.prompt,
     topic_id: options.topic_id,
     topic_directory_id: options.topic_directory_id,
@@ -354,6 +356,8 @@ export async function uploadLocalMedia(
   opts.signal?.throwIfAborted();
 
   const sseOpts = {
+    client_note_id: opts.client_note_id,
+    onSubmitting: opts.onSubmitting,
     prompt: opts.prompt,
     topic_id: opts.topic_id,
     topic_directory_id: opts.topic_directory_id,

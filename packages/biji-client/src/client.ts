@@ -142,6 +142,8 @@ export interface SseResult {
 
 export interface SseOptions {
   signal?: AbortSignal;
+  client_note_id?: string;
+  onSubmitting?: () => void;
   /** Checkpoint the assigned note before processing the rest of a long stream. */
   onNoteId?: (id: string) => void;
   /** Called for every content chunk as it arrives — enables real-time streaming UX. */
@@ -160,6 +162,8 @@ export async function requestSSE(
 ): Promise<SseResult> {
   await ensureFreshToken();
   const url = `${baseUrl}${path}`;
+  options.signal?.throwIfAborted();
+  options.onSubmitting?.();
   const resp = await fetch(url, {
     method: "POST",
     signal: options.signal,
