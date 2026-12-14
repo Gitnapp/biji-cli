@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- Browse notes by date, type and source. Manage tags, apply them in batches and search the recycle bin.
+- Search six content scopes or request semantic recall via the public API. Limit chat to selected notes and knowledge bases.
+- Recognize images, add documents to a knowledge base, organize folders and download permitted files.
+- Back up personal notes or one knowledge base with checksummed revisions and a local HTML index. Rerun with `sync` to fetch changes.
+- List and manage blogger and live subscriptions. Preview changes before confirming them.
+- Protect rich text on append, reject failed business responses and avoid blind retries after uncertain submissions.
+- Track remaining gaps and test evidence in [docs/progress.md](docs/progress.md).
+
 ## 0.5.0
 
 - Read existing originals with `biji get <id> --original`. Use `queue export --batch <name> --out <dir>` for resumable Markdown exports. Preview offline with `--dry-run`.

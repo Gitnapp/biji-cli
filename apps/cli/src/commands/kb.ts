@@ -53,7 +53,7 @@ function explicitResources(ids: string[]) {
 }
 
 export function registerKbCommand(program: Command): void {
-  const kb = program.command("kb").description("Knowledge-base (知识库) topics: list / create / edit / delete / resources / add / link");
+  const kb = program.command("kb").description("Knowledge bases, directories, resources, file uploads and downloads");
   registerDocuments(kb);
   registerFolders(kb);
 

@@ -15,6 +15,27 @@ biji kb resources <topicIdAlias> --all --json
 biji --ai                       # compact usage guide for AI agents
 ```
 
+## New in 0.6.0
+
+```bash
+biji list --time edited --since 2026-12-01 --sort edited-desc --all --json
+biji tag add review 101 102 --dry-run
+biji search "research" --scope all --json
+biji chat "compare the evidence" --note 101 --kb TOPIC --dry-run
+biji image ./scan.png --ocr --dry-run
+biji kb upload TOPIC ./report.pdf --dry-run
+biji kb dir list TOPIC --recursive
+biji kb download TOPIC --out ./files --recursive --dry-run
+biji backup --out ./library --limit 10 --dry-run
+biji sync --out ./library --dry-run
+biji blogger list TOPIC
+biji live list TOPIC
+```
+
+The [workflow guide](https://github.com/Gitnapp/biji-cli/blob/main/docs/workflows.md) explains supported platforms, recovery and batch result fields. Semantic search (`search --semantic`) and explicit `--openapi` calls require separate `BIJI_API_KEY` and `BIJI_CLIENT_ID` environment variables. Web account credentials are never passed to those endpoints.
+
+Scoped chat resolves references before starting a fresh session. Backups are one-way and preserve versions. A partial run never advances the complete manifest. Check per-item errors before retrying. Subscriptions require confirmation. A queue job marked `submission_unknown` needs review before retrying by ID.
+
 ## Parsing output
 
 ```bash

@@ -36,7 +36,7 @@ if (process.argv.slice(2)[0] === "--ai") {
 const program = new Command();
 program
   .name("biji")
-  .description("CLI for Get笔记 (biji.com): write / link / search / edit / queue / MCP server")
+  .description("得到大脑 (Get笔记) — notes, search, chat, KB, backup, subscriptions and MCP")
   .version(VERSION)
   .option("--ai", "print an AI-agent oriented usage guide and exit");
 

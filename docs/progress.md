@@ -1,5 +1,7 @@
 # 功能缺口与开发进度
 
+**当前源码 0.6.0** · [操作指南](workflows.md) · [开发入口](../AGENTS.md)
+
 2026-12-14 从 0.5.0 建立基线。核对了[得到大脑网页](https://www.biji.com/note)、[更新日志](https://www.biji.com/changelog)、[开放平台](https://www.biji.com/openapi?tab=docs&doc=mcp-integration)、CLI、SDK 和本地 MCP 的 102 个工具。入口可见、接口有文档、实际可用是三种不同的证据。
 
 ## 本轮范围
