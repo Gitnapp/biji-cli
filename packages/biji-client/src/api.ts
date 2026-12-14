@@ -268,31 +268,45 @@ export async function getTopicsByNote(noteId: string) {
 
 // ──────────────────── Topic Directories ────────────────────
 
-export async function createTopicDirectory(topicId: string, name: string, parentId?: string) {
+export async function createTopicDirectory(topicId: string | number, name: string, parentId?: string | number) {
   return request(OPEN_API, "/v1/web/topic/directory/create", {
     method: "POST",
     body: { topic_id: topicId, name, parent_id: parentId },
   });
 }
 
-export async function editTopicDirectory(directoryId: string, name: string) {
+export async function editTopicDirectory(
+  directoryId: string | number,
+  name?: string,
+  topicId?: number,
+  parentId?: number,
+) {
   return request(OPEN_API, "/v1/web/topic/directory/edit", {
     method: "POST",
-    body: { id: directoryId, name },
+    body: { id: directoryId, name, topic_id: topicId, parent_id: parentId },
   });
 }
 
-export async function deleteTopicDirectory(directoryId: string) {
+export async function deleteTopicDirectory(directoryId: string | number, topicId?: number) {
   return request(OPEN_API, "/v1/web/topic/directory/delete", {
-    method: "POST",
-    body: { id: directoryId },
+    method: "DELETE",
+    body: { id: directoryId, topic_id: topicId },
   });
 }
 
-export async function moveToDirectory(resourceIds: string[], directoryId: string) {
+export async function moveToDirectory(
+  resourceIds: (string | number)[],
+  directoryId: string | number,
+  topicId?: number,
+) {
   return request(OPEN_API, "/v1/web/topic/resource/move/directory", {
-    method: "POST",
-    body: { resource_ids: resourceIds, directory_id: directoryId },
+    method: "PUT",
+    body: {
+      resource_ids: resourceIds,
+      resource_id: resourceIds.length === 1 ? resourceIds[0] : undefined,
+      directory_id: directoryId,
+      topic_id: topicId,
+    },
   });
 }
 

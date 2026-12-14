@@ -169,12 +169,12 @@ export async function listAllKbTopicResources(
   for (const dir of queue) {
     for await (const { items, subdirs } of resourcePages(topicIdAlias, dir, options)) {
       pagesFetched++;
-      resources.push(...items);
+      for (const item of items) resources.push(item.directory_id == null ? { ...item, directory_id: dir } : item);
       for (const child of subdirs) {
         const id = String(child.id);
         if (seen.has(id)) continue;
         seen.add(id);
-        directories.push(child);
+        directories.push({ ...child, parent_id: dir });
         if (options.recursive) queue.push(id);
       }
     }
