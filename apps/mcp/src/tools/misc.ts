@@ -4,6 +4,41 @@ import * as api from "@gitnapp/biji-client";
 import { json } from "../respond.js";
 
 export function register(server: McpServer): void {
+  const subscription = { kind: z.enum(["blogger", "live"]), topic: z.string().min(1), openapi: z.boolean().optional() };
+  server.tool(
+    "kb_subscriptions",
+    "List bloggers or streams in a topic. With blogger follow_id, list posts instead.",
+    {
+      ...subscription,
+      follow_id: z.string().optional(),
+      page: z.number().int().positive().optional(),
+      all: z.boolean().optional(),
+    },
+    async ({ topic, kind, follow_id, ...opts }) => json(await api.subscriptions(kind, topic, opts, follow_id)),
+  );
+  server.tool(
+    "kb_subscription_detail",
+    "Read a blogger post or live record by ID.",
+    {
+      ...subscription,
+      id: z.string(),
+    },
+    async ({ topic, kind, id, openapi }) => json(await api.subscriptionDetail(kind, topic, id, openapi)),
+  );
+  server.tool(
+    "change_kb_subscription",
+    "Preview a subscription change. Only confirm a change when explicitly requested.",
+    {
+      ...subscription,
+      action: z.enum(["follow", "unfollow"]),
+      value: z.string().describe("source link or web follow ID"),
+      platform: z.string().optional(),
+      name: z.string().optional(),
+      confirm: z.boolean().default(false),
+    },
+    async ({ topic, kind, action, value, confirm, ...opts }) =>
+      json(await api.changeSubscription(kind, topic, action, value, { ...opts, yes: confirm, dryRun: !confirm })),
+  );
   // ──────────────────── Follow Tools ────────────────────
 
   server.tool("list_follows", "List all followed sources", {}, async () => {

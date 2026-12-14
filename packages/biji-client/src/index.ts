@@ -14,4 +14,5 @@ export * from "./transfers.js";
 export * from "./knowledge.js";
 export * from "./local-files.js";
 export * from "./backup.js";
+export * from "./subscriptions.js";
 export * from "./markdown.js";
