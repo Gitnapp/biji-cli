@@ -19,6 +19,7 @@ import {
   type KbResourceEntry,
 } from "@gitnapp/biji-client";
 import { readStdin } from "../io.js";
+import { registerDocuments } from "./ingest.js";
 import { selectParseOutput, parseChunkHandler, printParseContent } from "../parse-output.js";
 
 function assertBijiOk(res: { h?: { c?: number; e?: string }; msg?: string } | undefined, action: string): void {
@@ -51,6 +52,7 @@ function explicitResources(ids: string[]) {
 
 export function registerKbCommand(program: Command): void {
   const kb = program.command("kb").description("Knowledge-base (知识库) topics: list / create / edit / delete / resources / add / link");
+  registerDocuments(kb);
 
   kb.command("list")
     .description("List your KB topics (the ones shown in biji.com 知识库 sidebar)")

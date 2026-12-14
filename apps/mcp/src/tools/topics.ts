@@ -4,6 +4,33 @@ import * as api from "@gitnapp/biji-client";
 import { json } from "../respond.js";
 
 export function register(server: McpServer): void {
+  server.tool(
+    "upload_kb_document",
+    "Upload a file to a knowledge base. Preview locally by default.",
+    {
+      topic: z.string(),
+      file: z.string(),
+      directory: z.string().optional(),
+      openapi: z.boolean().optional(),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ topic, file, directory, openapi, dry_run }) =>
+      json(await api.uploadDocument(topic, file, { directory, openapi, dryRun: dry_run })),
+  );
+  server.tool(
+    "recognize_images",
+    "Recognize images into a note. Preview by default, live calls use quota.",
+    {
+      files: z.array(z.string()).min(1).max(10),
+      topic: z.string().optional(),
+      directory: z.string().optional(),
+      ocr: z.boolean().optional(),
+      prompt: z.string().optional(),
+      openapi: z.boolean().optional(),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ files, dry_run, ...options }) => json(await api.recognizeImages(files, { ...options, dryRun: dry_run })),
+  );
   // ──────────────────── Topics (Notebooks) Tools ────────────────────
 
   server.tool("list_topics", "List all topics/notebooks", {}, async () => {

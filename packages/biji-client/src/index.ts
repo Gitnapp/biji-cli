@@ -10,4 +10,5 @@ export * from "./tags.js";
 export * from "./openapi.js";
 export * from "./discovery.js";
 export * from "./chat-scope.js";
+export * from "./transfers.js";
 export * from "./markdown.js";
