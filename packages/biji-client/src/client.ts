@@ -164,10 +164,15 @@ export async function requestSSE(
   const url = `${baseUrl}${path}`;
   options.signal?.throwIfAborted();
   options.onSubmitting?.();
+  const chat = path === "/yoda/web/v1/chats/stream";
   const resp = await fetch(url, {
     method: "POST",
     signal: options.signal,
-    headers: { ...buildHeaders(baseUrl), Accept: "text/event-stream", Connection: "keep-alive" },
+    headers: {
+      ...buildHeaders(baseUrl, chat ? { "Xi-App-Client-Source": "getnote", "Xi-Client-Source": "web" } : undefined),
+      Accept: "text/event-stream",
+      Connection: "keep-alive",
+    },
     body: JSON.stringify(body),
   });
 
@@ -226,6 +231,14 @@ export async function requestSSE(
     if (typeof parsed.msg_type === "number") {
       hasBijiFormat = true;
       const msg = parsed.data?.msg;
+      if (chat && (parsed.msg_type === 8 || parsed.msg_type === 30009)) {
+        throw new BijiApiError("Chat response unavailable", parsed.msg_type);
+      }
+      if (chat && (parsed.msg_type === 1 || parsed.msg_type === 2) && typeof msg === "string") {
+        content += msg;
+        options.onChunk?.(msg);
+        return;
+      }
       const inner = typeof msg === "string" ? parseJson(msg) : msg;
       checkApiResponse(inner, id);
       if (parsed.msg_type === -1) {

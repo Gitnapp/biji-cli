@@ -641,7 +641,9 @@ export async function getYodaChatEntry(upstream: string, id?: string) {
 }
 
 export async function yodaChatStream(body: Record<string, unknown>, options?: SseOptions): Promise<SseResult> {
-  return requestSSE(YODA_API, "/yoda/web/v1/chats/stream", body, options);
+  const result = await requestSSE("https://yoda-sse.biji.com", "/yoda/web/v1/chats/stream", body, options);
+  if (!result.content.trim()) throw new Error("Chat returned no answer");
+  return result;
 }
 
 export async function stopYodaChatStream(sessionId: string, messageId: string) {
