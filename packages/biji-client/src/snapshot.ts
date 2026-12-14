@@ -8,6 +8,7 @@ export const digest = (data: string) => createHash("sha256").update(data).digest
 const format = "biji-backup/1";
 export type Entry = { id: string; kind: string; path: string; title: string; files: Record<string, string> };
 export type Manifest = {
+  account: string | null;
   format: string;
   scope: string;
   completed_at: string;
@@ -130,7 +131,9 @@ export async function commitBackup(
   scope: string,
   entries: Entry[],
   directories: unknown[],
-  prior?: Manifest,
+  prior: Manifest | undefined,
+  account: string | null,
+  coverage: { originals: boolean; attachments: boolean },
 ) {
   const rows = entries.map((e) => {
     const links = Object.keys(e.files).map((name) => {
@@ -152,6 +155,8 @@ export async function commitBackup(
   const manifest = {
     format,
     scope,
+    account,
+    coverage,
     completed_at: new Date().toISOString(),
     entries,
     directories,

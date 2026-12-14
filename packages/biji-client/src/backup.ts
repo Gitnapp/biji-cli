@@ -1,4 +1,6 @@
 import { promises as fs } from "node:fs";
+import { getToken, ensureFreshToken } from "./auth.js";
+import { decodeApiJson } from "./client.js";
 import { join, extname } from "node:path";
 import { getNoteFromLegacy } from "./api.js";
 import { dataOf, idOf, listCatalog, object, positive, type Row } from "./catalog.js";
@@ -21,6 +23,20 @@ interface Source {
   row: Row;
   folders: string[];
   version: string;
+  recheck: boolean;
+}
+
+// Only namespace local snapshots. The API still authenticates every request.
+function currentAccount() {
+  try {
+    const part = getToken().split(".")[1];
+    const claims = object(decodeApiJson(Buffer.from(part, "base64url").toString("utf8")));
+    const uid = claims.uid ?? claims.user_id ?? claims.sub;
+    if (typeof uid === "string" || typeof uid === "number") return digest("biji-account:" + uid);
+  } catch {
+    /* Opaque sessions do not expose an account ID. */
+  }
+  return null;
 }
 
 async function sources(scope: string, limit?: number) {
@@ -36,10 +52,14 @@ async function sources(scope: string, limit?: number) {
       return;
     }
     seen.add(key);
-    entries.push({ kind, id, row, folders, version: digest(metadata(version)) });
+    const recheck = kind === "note" && ![row.version, row.edit_time, row.updated_at, row.update_time].some(Boolean);
+    entries.push({ kind, id, row, folders, version: digest(metadata(version)), recheck });
   }
   if (scope === "personal") {
     const data = await listCatalog({ all: true, sort: "edited-desc", maxItems: limit, compact: true });
+    if (!data.has_more && data.total_items !== undefined && data.total_items > data.count) {
+      throw new Error("Incomplete personal catalog. Retry without replacing the previous backup.");
+    }
     truncated = data.has_more;
     for (const row of data.items) add("note", idOf(row.note_id), row, [], row);
   } else {
@@ -68,7 +88,8 @@ async function saveAttachments(dir: string, note: Row) {
     if (!item) return;
     const meta = typeof item === "string" ? { url: item } : object(item, "attachment");
     if (!image && ["link", "url", "web_page"].includes(String(meta.type))) return;
-    if (meta.allow_download === false) throw new Error("Attachment download not permitted");
+    if ([false, 0, "false", "0"].includes(meta.allow_download as string))
+      throw new Error("Attachment download not permitted");
     const raw = meta.original_url || meta.source_file_url || meta.url || meta.file_url || meta.large_url;
     if (!raw || typeof raw !== "string") throw new Error("Attachment has no downloadable original");
     const name = safeLabel(meta.file_name || meta.name || meta.title || "asset");
@@ -83,14 +104,24 @@ async function saveAttachments(dir: string, note: Row) {
   for (const [url, name] of links) await downloadAsset(url, join(dir, "assets", ++i + "-" + name));
 }
 
-async function saveNote(dir: string, id: string, opts: BackupOptions) {
+async function detailOf(id: string) {
   const data = dataOf(await getNoteFromLegacy(id));
   const note = data.note ? object(data.note) : data;
   if (String(note.note_id) !== id) throw new Error("Detail ID does not match requested note");
+  return note;
+}
+
+async function saveNote(dir: string, id: string, opts: BackupOptions, note: Row) {
   const body = note.content ?? note.body_text;
   const type = String(note.note_type ?? "");
   if (typeof body === "string" && body.trim()) await write(dir, "note.md", body);
-  else if (!note.json_content && !note.ref_content && !note.attachments) throw new Error("Missing note content");
+  else if (
+    !note.json_content &&
+    !note.ref_content &&
+    !(Array.isArray(note.attachments) && note.attachments.length) &&
+    !(Array.isArray(note.original_images) && note.original_images.length)
+  )
+    throw new Error("Missing note content");
   await write(dir, "note.json", metadata(note));
   if (opts.originals !== false) {
     if (type === "ref") {
@@ -107,6 +138,9 @@ async function saveNote(dir: string, id: string, opts: BackupOptions) {
 
 export async function backupLibrary(opts: BackupOptions) {
   const previous = await previousBackup(opts.out);
+  await ensureFreshToken();
+  const account = currentAccount();
+  if (previous && previous.account !== account) throw new Error("Backup directory belongs to a different account");
   const scope = opts.topic !== undefined ? "kb:" + idOf(opts.topic, "topic") : (previous?.scope ?? "personal");
   if (previous && previous.scope !== scope) throw new Error("Backup directory is already bound to another scope");
   const limit = opts.limit === undefined ? undefined : positive(opts.limit, "limit");
@@ -117,15 +151,25 @@ export async function backupLibrary(opts: BackupOptions) {
   let stop = false;
   for (const item of source.entries) {
     const { kind, id, row, folders } = item;
-    const version = digest([item.version, opts.originals !== false, opts.attachments !== false].join(":")).slice(0, 24);
-    const path = join(...folders, kind + "s", id, version);
-    const ref = { id, kind, path };
+    const ref = { id, kind, path: join(...folders, kind + "s", id) };
     if (stop) {
       counts.deferred++;
       items.push({ ...ref, status: "deferred" });
       continue;
     }
     try {
+      const detail = item.recheck && !opts.dryRun ? await detailOf(id) : undefined;
+      const version = digest(
+        [
+          account,
+          item.version,
+          detail ? metadata(detail) : "",
+          opts.originals !== false,
+          opts.attachments !== false,
+        ].join(":"),
+      ).slice(0, 24);
+      const path = join(ref.path, version);
+      ref.path = path;
       const file = kind === "file" ? assetFor(row) : undefined;
       if (file?.blocked) throw new Error("File download not allowed");
       const existing = await reuseSnapshot(opts.out, path, id, kind);
@@ -142,7 +186,7 @@ export async function backupLibrary(opts: BackupOptions) {
       }
       const title = String(row.title || file?.name || row.name || id);
       const entry = await newSnapshot(opts.out, { ...ref, title }, async (dir) => {
-        if (kind === "note") await saveNote(dir, id, opts);
+        if (kind === "note") await saveNote(dir, id, opts, detail ?? (await detailOf(id)));
         else {
           await write(dir, "resource.json", metadata(row));
           if (file)
@@ -166,6 +210,10 @@ export async function backupLibrary(opts: BackupOptions) {
   const absent = complete
     ? (previous?.entries.filter((e) => !current.has(e.kind + ":" + e.id)).length ?? 0)
     : undefined;
-  if (complete) await commitBackup(opts.out, scope, entries, source.directories, previous);
+  if (complete)
+    await commitBackup(opts.out, scope, entries, source.directories, previous, account, {
+      originals: opts.originals !== false,
+      attachments: opts.attachments !== false,
+    });
   return { scope, dry_run: !!opts.dryRun, complete, truncated: source.truncated, absent, counts, items };
 }
