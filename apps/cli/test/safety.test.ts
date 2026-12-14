@@ -80,3 +80,16 @@ test("search accepts both response envelopes and rejects unrecognized ones", (t)
   }
   assert.equal(run(["search", "x"], [ok({ unknown: true })]).status, 1);
 });
+
+test("plain note commands reject incomplete success bodies without dumping their contents", (t) => {
+  const { run } = session(t);
+  for (const args of [
+    ["get", "1", "--json"],
+    ["write", "example", "--json"],
+    ["write", "example"],
+  ]) {
+    const r = run(args, [ok({ detail: "private test fixture" })]);
+    assert.equal(r.status, 1);
+    assert.doesNotMatch(r.stdout + r.stderr, /private test fixture/);
+  }
+});

@@ -213,7 +213,7 @@ export interface CreateMarkdownNoteInput {
   title?: string;
   topic_id?: string;
   topic_directory_id?: string;
-  /** Sent as-is when provided; omitted from the body otherwise. */
+  /** Manual tag names, omitted when not supplied. */
   tags?: string[];
 }
 
@@ -226,7 +226,7 @@ export async function createMarkdownNote(input: CreateMarkdownNoteInput): Promis
     note_type: "plain_text",
     source: "web",
   };
-  if (input.tags !== undefined) body.tags = input.tags;
+  if (input.tags !== undefined) body.tags = input.tags.map((name) => ({ id: "0", name, type: "manual" }));
   if (input.topic_id) body.topic_id = input.topic_id;
   if (input.topic_directory_id) body.topic_directory_id = input.topic_directory_id;
   const apiPath = input.topic_id ? "/voicenotes/web/topics/notes" : "/voicenotes/web/notes";

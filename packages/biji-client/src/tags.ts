@@ -1,5 +1,5 @@
 import { getNoteFromLegacy, listTags, removeNoteTag } from "./api.js";
-import { NOTES_API, request } from "./client.js";
+import { BijiApiError, NOTES_API, request } from "./client.js";
 import { dataOf, flag, idOf, object, positive, rowsOf, type Row } from "./catalog.js";
 
 export function names(tags: string[]): string[] {
@@ -59,6 +59,7 @@ export async function mergeNoteTags(noteId: string, tags: string[]) {
   const id = idOf(noteId);
   const note = dataOf(await getNoteFromLegacy(id));
   if (!note.note_id || !Array.isArray(note.tags)) throw new Error("Existing tags unavailable, refusing to overwrite");
+  if (String(note.note_id) !== id && String(note.prime_id) !== id) throw new Error("Note does not match requested ID");
   const current = note.tags.map((t) => object(t, "tag"));
   if (current.some((t) => typeof t.name !== "string")) throw new Error("Invalid existing tag");
   const missing = names(tags).filter((name) => !current.some((t) => t.name === name));
@@ -76,9 +77,14 @@ export async function batchTags(noteIds: string[], op: { add: string[] } | { rem
   if (!ids.length) throw new Error("Provide at least one note ID");
   const action = "add" in op ? { add: names(op.add) } : { remove: idOf(op.remove, "tag ID") };
   const items: Array<{ note_id: string; status: string; error?: string }> = [];
+  let stop = false;
   for (const note_id of ids) {
     if (dryRun) {
       items.push({ note_id, status: "planned" });
+      continue;
+    }
+    if (stop) {
+      items.push({ note_id, status: "deferred" });
       continue;
     }
     try {
@@ -88,6 +94,7 @@ export async function batchTags(noteIds: string[], op: { add: string[] } | { rem
       items.push({ note_id, status: changed ? "changed" : "skipped" });
     } catch (err) {
       items.push({ note_id, status: "failed", error: (err as Error).message });
+      if (err instanceof BijiApiError && [401, 403, 429, 4001, 40014].includes(err.code ?? 0)) stop = true;
     }
   }
   const count = (s: string) => items.filter((x) => x.status === s).length;
@@ -97,6 +104,7 @@ export async function batchTags(noteIds: string[], op: { add: string[] } | { rem
     changed: count("changed"),
     skipped: count("skipped"),
     failed: count("failed"),
+    deferred: count("deferred"),
     items,
   };
 }

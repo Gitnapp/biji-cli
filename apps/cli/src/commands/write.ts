@@ -35,18 +35,14 @@ export function registerWriteCommand(program: Command): void {
           topic_id: opts.topic,
           tags: names(opts.tag ?? []),
         });
-        if (opts.json) {
-          console.log(JSON.stringify(res, null, 2));
-          return;
-        }
         const cRaw = res?.c as Record<string, unknown> | undefined;
         const note = ((cRaw?.data as Record<string, unknown> | undefined) ?? cRaw) as
           | { note_id?: string; prime_id?: string; title?: string }
           | undefined;
         if (!note?.note_id) {
-          console.error("Create may have failed:", JSON.stringify(res).slice(0, 300));
-          process.exit(1);
+          throw new Error("Creation did not return a note ID. Check existing notes before retrying.");
         }
+        if (opts.json) return void console.log(JSON.stringify(res, null, 2));
         console.log(`Note created.`);
         console.log(`  id:    ${note.note_id}`);
         console.log(`  prime: ${note.prime_id ?? "—"}`);

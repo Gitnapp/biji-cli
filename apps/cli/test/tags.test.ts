@@ -47,5 +47,21 @@ test("tag list, tag notes, tag creation and recycled-note query", (t) => {
   assert.equal(run(["tag", "create", "demo"], [ok({ data: { id: "1" } })]).calls[0].body.name, "demo");
   assert.equal(run(["recycle", "list", "--query", "old"], [ok({ list: [] })]).calls[0].body.search, "old");
   const w = run(["write", "hello", "--tag", "x", "--tag", "y"], [ok({ note_id: "42" })]);
-  assert.deepEqual(w.calls[0].body.tags, ["x", "y"]);
+  assert.deepEqual(w.calls[0].body.tags, [
+    { id: "0", name: "x", type: "manual" },
+    { id: "0", name: "y", type: "manual" },
+  ]);
+});
+
+test("batch tagging stops on limits and rejects a mismatched note before writes", (t) => {
+  const { run } = session(t);
+  const r = run(["tag", "add", "topic", "1", "2", "3", "--json"], [ok({ note_id: "wrong", tags: [] }), limited]);
+  assert.equal(r.status, 1);
+  assert.deepEqual(
+    r.calls.map((x) => x.method),
+    ["GET", "GET"],
+  );
+  assert.equal(r.json().failed, 2);
+  assert.equal(r.json().deferred, 1);
+  assert.equal(r.json().items[2].status, "deferred");
 });
