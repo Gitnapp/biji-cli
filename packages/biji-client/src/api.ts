@@ -187,7 +187,7 @@ export async function getTagNotes(tagId: string, page = 1, pageSize = 20) {
 export async function createTag(name: string, noteIds?: string[]) {
   return request(NOTES_API, "/voicenotes/web/tags", {
     method: "POST",
-    body: { name, note_ids: noteIds || [] },
+    body: { name, type: "manual", visible: true, note_ids: noteIds || [] },
   });
 }
 

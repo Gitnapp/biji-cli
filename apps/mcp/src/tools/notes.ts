@@ -4,6 +4,16 @@ import * as api from "@gitnapp/biji-client";
 import { json } from "../respond.js";
 
 export function register(server: McpServer): void {
+  server.tool(
+    "batch_add_note_tags",
+    "Add tags to notes without replacing existing tags. Preview by default.",
+    {
+      note_ids: z.array(z.string()).min(1),
+      tags: z.array(z.string()).min(1),
+      dry_run: z.boolean().default(true),
+    },
+    async ({ note_ids, tags, dry_run }) => json(await api.batchTags(note_ids, { add: tags }, dry_run)),
+  );
   // ──────────────────── Notes Tools ────────────────────
 
   server.tool(
@@ -212,8 +222,7 @@ export function register(server: McpServer): void {
       tags: z.array(z.string()).describe("Tag names to add"),
     },
     async ({ note_id, tags }) => {
-      const res = await api.addNoteTags(note_id, tags);
-      return json(res);
+      return json({ note_id, changed: await api.mergeNoteTags(note_id, tags) });
     }
   );
 
