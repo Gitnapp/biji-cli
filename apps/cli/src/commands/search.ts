@@ -20,12 +20,20 @@ export function registerSearchCommand(program: Command): void {
     .option("--json", "output raw API response")
     .action(async (query: string, opts: { limit: string; page: string; json?: boolean }) => {
       const res = await searchNotes(query, Number(opts.page), Number(opts.limit));
+      const c = res.c as
+        | {
+            items?: Record<string, unknown>[];
+            total?: number;
+            data?: { notes?: Record<string, unknown>[]; total?: number };
+          }
+        | undefined;
+      const items = c?.items ?? c?.data?.notes;
+      if (!Array.isArray(items)) throw new Error("Invalid search result list");
+      const total = c?.total ?? c?.data?.total ?? items.length;
       if (opts.json) {
         console.log(JSON.stringify(res, null, 2));
         return;
       }
-      const items = ((res?.c as { items?: Array<Record<string, unknown>> } | undefined)?.items) ?? [];
-      const total = (res as unknown as { h?: { t?: number } })?.h?.t ?? items.length;
       if (!items.length) {
         console.log(`No results for "${query}".`);
         return;

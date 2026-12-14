@@ -34,6 +34,17 @@ export function noteIdOf(raw: unknown): string | undefined {
   return undefined;
 }
 
+/** A 64-bit resource identifier must survive the first JSON decode. */
+export function decodeApiJson(text: string): unknown {
+  return JSON.parse(text, (key: string, value: unknown, context?: { source?: string }) => {
+    if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      if (context?.source && /^-?\d+$/.test(context.source)) return context.source;
+      throw new Error(`Cannot decode integer without precision loss (${key})`);
+    }
+    return value;
+  });
+}
+
 function parseJson(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return undefined; }
 }
@@ -101,11 +112,17 @@ export async function request<T = unknown>(
     checkApiResponse(parseJson(text));
     throw new BijiApiError(`${method} ${path} → HTTP ${resp.status}`, resp.status);
   }
+  if (resp.status === 204 && !text) return undefined as T;
+  let result: unknown;
   try {
-    return JSON.parse(text) as T;
-  } catch {
-    return text as unknown as T;
+    result = decodeApiJson(text);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    if (path.endsWith("/original") && !/^\s*(?:<(!doctype|html)|[\[{])/i.test(text)) return text as T;
+    throw new BijiApiError("Expected a JSON response from Get笔记");
   }
+  checkApiResponse(result);
+  return result as T;
 }
 
 export interface SseNoteInfo {

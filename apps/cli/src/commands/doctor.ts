@@ -71,7 +71,11 @@ async function runChecks(opts: { offline?: boolean }): Promise<Check[]> {
     try {
       const info = await getUserInfo();
       const uid = info?.c?.data?.uid;
-      checks.push({ name: "API reach", level: "ok", detail: uid ? `ok (uid=${uid})` : "ok" });
+      checks.push({
+        name: "API reach",
+        level: uid ? "ok" : "fail",
+        detail: uid ? "verified" : "user identity missing",
+      });
     } catch (err) {
       checks.push({ name: "API reach", level: "fail", detail: `request failed: ${(err as Error).message}` });
     }
