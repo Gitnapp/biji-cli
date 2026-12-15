@@ -120,14 +120,19 @@ jobs:
           set -euo pipefail
           # npm may accept a publish before its public index and CDN refresh.
           deadline=$((SECONDS + 900))
-          actual=''
+          verified=false
+          url="https://registry.npmjs.org/@gitnapp/biji-cli/-/biji-cli-${TAG#v}.tgz"
           while (( SECONDS < deadline )); do
             actual=$(npm view @gitnapp/biji-cli@latest dist.integrity --prefer-online --fetch-retries=0 --fetch-timeout=12000 || true)
-            if [[ "$actual" == "$INTEGRITY" ]]; then break; fi
-            echo "Waiting for npm latest to match $TAG ($SECONDS seconds)"
+            if [[ "$actual" == "$INTEGRITY" ]] && curl -fsSL --max-time 30 "$url" -o "$RUNNER_TEMP/npm.tgz"; then
+              cmp "$RUNNER_TEMP/pkg/$FILE" "$RUNNER_TEMP/npm.tgz" || exit 1
+              verified=true
+              break
+            fi
+            echo "Waiting for npm latest and download to match $TAG ($SECONDS seconds)"
             sleep 15
           done
-          if [[ "$actual" != "$INTEGRITY" ]]; then
+          if [[ "$verified" != true ]]; then
             echo "::error::Registry verification timed out. Check npm processing, then run with verify_only=true and dry_run=false."
             exit 1
           fi
