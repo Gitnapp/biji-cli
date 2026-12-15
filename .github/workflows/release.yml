@@ -88,7 +88,6 @@ jobs:
           tar xzf "$FILE"
           test "$(jq -r '.name+"@"+.version' package/package.json)" = "@gitnapp/biji-cli@${TAG#v}"
           test "$(node package/dist/biji.js --version)" = "${TAG#v}"
-          npm publish "./$FILE" --access public --tag latest --ignore-scripts --dry-run
           echo "INTEGRITY=sha512-$(openssl dgst -sha512 -binary "$FILE" | openssl base64 -A)" >> "$GITHUB_ENV"
       - name: Check registry version and integrity
         run: |
@@ -102,6 +101,11 @@ jobs:
             echo "ALREADY_PUBLISHED=true" >> "$GITHUB_ENV"
           fi
           echo "$TAG verified. Preview=$PREVIEW" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preview unpublished package
+        if: env.ALREADY_PUBLISHED != 'true' && env.VERIFY_ONLY != 'true'
+        run: |
+          cd "$RUNNER_TEMP/pkg"
+          npm publish "./$FILE" --access public --tag latest --ignore-scripts --dry-run
       - name: Stage GitHub release
         if: env.PREVIEW == 'false' && env.NEW_RELEASE == 'true'
         env:
