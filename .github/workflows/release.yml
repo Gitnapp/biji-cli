@@ -8,6 +8,10 @@ on:
         description: Existing stable tag (e.g. v0.6.0)
         required: true
         type: string
+      verify_only:
+        description: Verify a previously submitted package without submitting it again (uncheck dry_run)
+        type: boolean
+        default: false
       dry_run:
         description: Verify only, without publishing
         type: boolean
@@ -21,12 +25,13 @@ jobs:
   release:
     if: github.repository == 'Gitnapp/biji-cli' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write
       id-token: write
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
+      VERIFY_ONLY: ${{ inputs.verify_only || false }}
       PREVIEW: ${{ inputs.dry_run || false }}
       NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
     steps:
@@ -103,7 +108,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" "$RUNNER_TEMP/pkg/$FILE" --draft --verify-tag --generate-notes --title "$TAG"
       - name: Publish the same tarball with npm OIDC
-        if: env.PREVIEW == 'false' && env.ALREADY_PUBLISHED != 'true'
+        if: env.PREVIEW == 'false' && env.ALREADY_PUBLISHED != 'true' && env.VERIFY_ONLY != 'true'
         run: |
           cd "$RUNNER_TEMP/pkg"
           npm publish "./$FILE" --access public --tag latest --ignore-scripts
@@ -113,12 +118,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for attempt in {1..12}; do
-            actual=$(npm view @gitnapp/biji-cli@latest dist.integrity --prefer-online --fetch-retries=0 || true)
+          # npm may accept a publish before its public index and CDN refresh.
+          deadline=$((SECONDS + 900))
+          actual=''
+          while (( SECONDS < deadline )); do
+            actual=$(npm view @gitnapp/biji-cli@latest dist.integrity --prefer-online --fetch-retries=0 --fetch-timeout=12000 || true)
             if [[ "$actual" == "$INTEGRITY" ]]; then break; fi
-            sleep 5
+            echo "Waiting for npm latest to match $TAG ($SECONDS seconds)"
+            sleep 15
           done
-          test "$actual" = "$INTEGRITY"
+          if [[ "$actual" != "$INTEGRITY" ]]; then
+            echo "::error::Registry verification timed out. Check npm processing, then run with verify_only=true and dry_run=false."
+            exit 1
+          fi
           gh release download "$TAG" -p "$FILE" -D "$RUNNER_TEMP/verify"
           cmp "$RUNNER_TEMP/pkg/$FILE" "$RUNNER_TEMP/verify/$FILE"
           if [[ "$(gh release view "$TAG" --json isDraft -q .isDraft)" == true ]]; then
