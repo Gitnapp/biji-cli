@@ -496,3 +496,11 @@ awk '/"label":"before-X"/{f=1;next} /"label":"after-X"/{f=0} f' /tmp/biji-captur
 - `@modelcontextprotocol/sdk` (MCP server)
 - `commander` (CLI 框架)
 - `zod` (MCP tool schemas)
+
+### 同步发布 npm 和 GitHub Release
+
+在 npm 包设置的 [Trusted publishing](https://docs.npmjs.com/trusted-publishers/) 中绑定 GitHub Actions，填写 `Gitnapp`、`biji-cli`、`release.yml`，环境名留空，允许直接执行 `npm publish`。无需长期 npm 令牌。限制正式版本标签的创建权限，仅允许发布维护者推送。
+
+- 新版本先合入 main，确保 `apps/cli/package.json` 版本已更新，再推送对应的 `vX.Y.Z` 标签。只发布正式版本。
+- 手动补发通过 Actions → Publish biji-cli → Run workflow，选择 main 和已有标签。默认预演，确认后取消勾选 dry_run 才正式提交。已有 v0.6.0 会复用原附件。
+- npm 完整性验证通过后才公开 GitHub 草稿。失败时使用同一标签重跑，包摘要不一致、缺失已有附件或版本回退时需人工检查。两个平台独立提交，短暂不同步时不要重新打标签。

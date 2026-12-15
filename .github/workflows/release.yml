@@ -1,0 +1,127 @@
+name: Publish biji-cli
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable tag (e.g. v0.6.0)
+        required: true
+        type: string
+      dry_run:
+        description: Verify only, without publishing
+        type: boolean
+        default: true
+
+concurrency:
+  group: biji-public-release
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  release:
+    if: github.repository == 'Gitnapp/biji-cli' && (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      PREVIEW: ${{ inputs.dry_run || false }}
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify tag and package
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then test "$commit" = "$GITHUB_SHA"; fi
+          git checkout --detach "$commit"
+          test "$(jq -r .name apps/cli/package.json)" = '@gitnapp/biji-cli'
+          test "v$(jq -r .version apps/cli/package.json)" = "$TAG"
+          echo "FILE=gitnapp-biji-cli-${TAG#v}.tgz" >> "$GITHUB_ENV"
+          npm install -g npm@11.19.0 pnpm@10.31.0 --ignore-scripts
+      - name: Test and pack once
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm test
+          mkdir -p "$RUNNER_TEMP/pkg"
+          pnpm --filter @gitnapp/biji-cli pack --pack-destination "$RUNNER_TEMP/pkg"
+      - name: Verify existing release or prepare new artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/pkg"
+          if gh release view "$TAG" --json assets,isDraft > "$RUNNER_TEMP/release.json"; then
+            if jq -e --arg f "$FILE" '.assets | any(.name==$f)' "$RUNNER_TEMP/release.json"; then
+              gh release download "$TAG" -p "$FILE" -D "$RUNNER_TEMP/original"
+              if [[ "$TAG" == v0.6.0 ]]; then
+                echo "e7571a5c9a2ee8ee3acf65cdfc43ae8aeecd8e714db346a7737ce440f9ffa17f  $RUNNER_TEMP/original/$FILE" | sha256sum -c -
+              else
+                cmp "$dir/$FILE" "$RUNNER_TEMP/original/$FILE"
+              fi
+              cp "$RUNNER_TEMP/original/$FILE" "$dir/$FILE"
+            else
+              echo "Existing release lacks expected asset"; exit 1
+            fi
+          else
+            test "$TAG" != v0.6.0
+            echo "NEW_RELEASE=true" >> "$GITHUB_ENV"
+          fi
+          cd "$dir"
+          diff -u <(printf '%s\n' package/LICENSE package/README.md package/dist/biji.js package/package.json) <(tar tzf "$FILE" | LC_ALL=C sort)
+          tar xzf "$FILE"
+          test "$(jq -r '.name+"@"+.version' package/package.json)" = "@gitnapp/biji-cli@${TAG#v}"
+          test "$(node package/dist/biji.js --version)" = "${TAG#v}"
+          npm publish "./$FILE" --access public --tag latest --ignore-scripts --dry-run
+          echo "INTEGRITY=sha512-$(openssl dgst -sha512 -binary "$FILE" | openssl base64 -A)" >> "$GITHUB_ENV"
+      - name: Check registry version and integrity
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 'https://registry.npmjs.org/@gitnapp%2fbiji-cli' -o "$RUNNER_TEMP/registry.json"
+          latest=$(jq -er '."dist-tags".latest' "$RUNNER_TEMP/registry.json")
+          version=${TAG#v}
+          test "$(printf '%s\n' "$version" "$latest" | sort -V | tail -1)" = "$version"
+          if jq -e --arg v "$version" '.versions[$v]' "$RUNNER_TEMP/registry.json" >/dev/null; then
+            test "$(jq -r --arg v "$version" '.versions[$v].dist.integrity' "$RUNNER_TEMP/registry.json")" = "$INTEGRITY"
+            echo "ALREADY_PUBLISHED=true" >> "$GITHUB_ENV"
+          fi
+          echo "$TAG verified. Preview=$PREVIEW" >> "$GITHUB_STEP_SUMMARY"
+      - name: Stage GitHub release
+        if: env.PREVIEW == 'false' && env.NEW_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" "$RUNNER_TEMP/pkg/$FILE" --draft --verify-tag --generate-notes --title "$TAG"
+      - name: Publish the same tarball with npm OIDC
+        if: env.PREVIEW == 'false' && env.ALREADY_PUBLISHED != 'true'
+        run: |
+          cd "$RUNNER_TEMP/pkg"
+          npm publish "./$FILE" --access public --tag latest --ignore-scripts
+      - name: Verify npm and make GitHub release public
+        if: env.PREVIEW == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..12}; do
+            actual=$(npm view @gitnapp/biji-cli@latest dist.integrity --prefer-online --fetch-retries=0 || true)
+            if [[ "$actual" == "$INTEGRITY" ]]; then break; fi
+            sleep 5
+          done
+          test "$actual" = "$INTEGRITY"
+          gh release download "$TAG" -p "$FILE" -D "$RUNNER_TEMP/verify"
+          cmp "$RUNNER_TEMP/pkg/$FILE" "$RUNNER_TEMP/verify/$FILE"
+          if [[ "$(gh release view "$TAG" --json isDraft -q .isDraft)" == true ]]; then
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          test "$(gh release view --json tagName -q .tagName)" = "$TAG"
